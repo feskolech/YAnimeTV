@@ -25,6 +25,7 @@
 **Player**
 - Choose the dub, quality, speed (0.75× to 2×) and episode without leaving the video.
 - Kodik, CVH and Aksor sources. The app takes the one that has the quality you want and moves to another if a server goes silent.
+- Dubs that exist only on Alloha open in its own player but use the same controls.
 - Openings and endings are skipped with a button or automatically, and the next episode starts after a countdown.
 - Remembers where you stopped and which dub you chose for each title.
 - Unfinished episodes appear in the "Play Next" row on the TV home screen: press one and it starts right away.
@@ -134,7 +135,12 @@ Not every dub has 1080p. The app picks a source for the quality you chose, and i
 <details>
 <summary><b>Why won't a title open?</b></summary>
 
-Some titles exist only in a player the app doesn't support yet. If a video doesn't start, try again or choose another dub: the server may not have answered.
+Try again or choose another dub: the server may not have answered. A few rare titles exist only in players the app doesn't support.
+</details>
+<details>
+<summary><b>What is the "Указатель" (Pointer) button in the player?</b></summary>
+
+It appears for dubs from Alloha. That is an embedded third-party player, and it may show ads or its own menu. The button turns on a dot on the screen: arrows move it, OK clicks, Back returns the normal controls. The quality of these dubs is changed there too, under the gear icon.
 </details>
 <details>
 <summary><b>Do I need an account?</b></summary>

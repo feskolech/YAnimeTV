@@ -81,7 +81,7 @@ fun JsonObject.toAnime(): Anime {
 }
 
 fun dubName(raw: String) = raw.replace(Regex("^(Озвучка|Дубляж)\\s+"), "").ifBlank { raw }
-fun dubKind(raw: String) = when { raw.contains("убтитр") -> DubKind.Sub; raw.startsWith("Дубляж") -> DubKind.Dub; else -> DubKind.Voice }
+fun dubKind(raw: String) = when { raw.contains("убтитр") -> DubKind.Sub; raw.startsWith("Дубляж") || raw.contains("Дублирован") -> DubKind.Dub; else -> DubKind.Voice }
 
 private fun JsonObject?.skip(k: String): Skip? = this?.get(k).obj?.let { Skip(it["time"].int, it["time"].int + it["length"].int) }?.takeIf { it.valid }
 

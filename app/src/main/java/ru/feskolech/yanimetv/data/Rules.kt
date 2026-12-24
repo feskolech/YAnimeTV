@@ -14,9 +14,9 @@ fun nextProgress(old: Progress?, anime: Anime, eps: List<String>, ep: String, po
     return if (next != null) Progress(anime, next, 0, 0, at, all) else Progress(anime, ep, dur, dur, at, all, hidden = true)
 }
 
-/** Озвучки серии: сначала с большим числом просмотров; только те, что приложение умеет играть. */
+/** Озвучки серии: сначала с большим числом просмотров, в конце те, что есть лишь во встроенном плеере; только те, что приложение умеет играть. */
 fun voices(videos: List<Video>, ep: String): List<Video> = videos.filter { it.ep == ep && it.supported() }.groupBy { it.dub }
-    .map { (_, v) -> v.minBy { x -> PLAYERS.indexOfFirst { x.player.contains(it, true) } } to v.sumOf { it.views } }.sortedByDescending { it.second }.map { it.first }
+    .map { (_, v) -> v.minBy { x -> PLAYERS.indexOfFirst { x.player.contains(it, true) } } to v.sumOf { it.views } }.sortedWith(compareBy({ it.first.isEmbed() }, { -it.second })).map { it.first }
 
 fun pickVoice(list: List<Video>, remembered: String?, prefer: String): Video? = list.firstOrNull { it.dub == remembered }
     ?: list.firstOrNull { prefer == "dub" && it.kind == DubKind.Dub || prefer == "sub" && it.kind == DubKind.Sub } ?: list.firstOrNull()

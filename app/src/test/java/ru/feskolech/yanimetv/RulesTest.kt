@@ -20,7 +20,12 @@ class RulesTest {
 
     @Test fun voicesSkipUnsupportedPlayersAndPreferKodik() {
         val l = voices(listOf(v("1", "A", "CVH", views = 5), v("1", "A", "Kodik", views = 5), v("1", "B", "Kodik", views = 50), v("1", "C", "Alloha", views = 900), v("2", "D", "Kodik")), "1")
-        assertEquals(listOf("B", "A"), l.map { it.dub }); assertEquals("Kodik", l[1].player)
+        assertEquals("Alloha в конце, даже если её смотрят чаще", listOf("B", "A", "C"), l.map { it.dub }); assertEquals("Kodik", l[1].player)
+        assertEquals("не умеем", emptyList<Video>(), voices(listOf(v("1", "A", "Yummy")), "1")); assertEquals("свой источник важнее встроенного", "CVH", voices(listOf(v("1", "A", "Alloha", views = 99), v("1", "A", "CVH")), "1")[0].player)
+    }
+    @Test fun embeddedPlayerMessages() {
+        assertEquals("timeupdate" to 2.36, embedEvent("""{"event":"timeupdate","time":2.36}""")); assertEquals("boot" to 0.0, embedEvent("""{"__ap":"boot","h":"x","p":0}""")); assertEquals("boot" to 1.0, embedEvent("""{"__ap":"boot","p":1}""")); assertNull(embedEvent("мусор")); assertNull(embedEvent("[1]")); assertNull(embedEvent("{}"))
+        assertEquals(DubKind.Dub, dubKind("Озвучка Дублированная")); assertEquals(DubKind.Voice, dubKind("Озвучка AniLibria"))
     }
     @Test fun voiceChoice() {
         val l = listOf(v("1", "A", "Kodik"), v("1", "S", "Kodik", DubKind.Sub))

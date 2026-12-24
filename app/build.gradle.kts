@@ -22,8 +22,8 @@ android {
         applicationId = "ru.feskolech.yanimetv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.4.0"
         buildConfigField("String", "YANI_TOKEN", "\"$publicToken\"")
         buildConfigField("String", "API_BASE", "\"https://api.yani.tv\"")
         buildConfigField("String", "UPDATES", "\"https://api.github.com/repos/feskolech/YAnimeTV/releases/latest\"")

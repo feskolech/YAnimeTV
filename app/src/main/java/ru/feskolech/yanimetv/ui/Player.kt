@@ -98,6 +98,8 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private val found = mutableStateMapOf<Long, Stream>()
     /** Посмотренные секунды, которые ещё не ушли в аккаунт. Привязаны к видео, поэтому отправляем до его смены. */
     private val seconds = HashSet<Int>()
+    /** Вместо нашего плеера показан встроенный. */
+    var embed by mutableStateOf<Embed?>(null); private set
     private var released = false; private var stalled = 0L; private var lastBuffered = 0L
 
     /** Филлеры и пересказы; в режиме пропуска соседние серии ищем мимо них. */
@@ -120,7 +122,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private fun load(want: String?, at: Long?) {
         asked = System.currentTimeMillis(); job?.cancel(); picking?.cancel(); picking = null; error = null; busy = true; offer = null; refused.clear(); tried.clear(); retries = 0; sources.clear(); found.clear()
         // Старая серия не должна досчитывать время, пока ищется новая: оно попало бы в историю новой
-        exo.stop(); exo.clearMediaItems()
+        exo.stop(); exo.clearMediaItems(); embed = null
         job = ui.scope.launch {
             val x = d?.takeIf { !again } ?: runCatching { ui.api.details(id, fresh = again) }.getOrElse { ensureActive(); error = ui.err; busy = false; return@launch }.also { if (d == null) ui.scope.launch { extra = ui.extra(it) }; d = it; again = false }
             val p = ui.store.now.progress[id]; val e = want?.takeIf { it in x.episodes } ?: p?.ep?.takeIf { it in x.episodes } ?: x.episodes.firstOrNull()
@@ -142,11 +144,12 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         val all = d!!.videos.filter { it.ep == ep && it.supported() }
         // У Kodik максимум 720p, поэтому за 1080p сначала идём в CVH; ищем сразу в обоих, чтобы не терять время
         val same = (listOf(v) + all.filter { it.dub == v.dub }).distinctBy { it.id }.sortedBy { it.isFullHd() != want > 720 }.filter { it.id !in tried }
-        same.take(3).forEach { find(it) }
-        val queue = (same + voices).distinctBy { it.id }.filter { it.id !in tried }.take(5)
+        val direct = same.filter { !it.isEmbed() }; direct.take(3).forEach { find(it) }
+        val queue = (direct + same + voices).distinctBy { it.id }.filter { it.id !in tried }.take(5)
         for (x in queue) {
             tried += x.id
-            val s = if (x in same && x != same.last()) withTimeoutOrNull(4500) { find(x).await() } else find(x).await()
+            if (x.isEmbed()) { if (x.dub != v.dub) ui.say("Озвучка ${v.dub} не открылась, включена ${x.dub}"); report(); open(x, at); return }
+            val s = if (x in direct && x != direct.last()) withTimeoutOrNull(4500) { find(x).await() } else find(x).await()
             // Серию уже переключили: отменённая загрузка не должна показывать ошибку поверх новой
             currentCoroutineContext().ensureActive(); if (s == null) continue
             if (x.dub != v.dub) ui.say("Озвучка ${v.dub} не открылась, включена ${x.dub}")
@@ -155,10 +158,46 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         exo.stop(); busy = false; error = "Не получилось открыть видео. Попробуйте другую озвучку или повторите позже."
     }
 
+    private fun open(x: Video, at: Long) { picking?.cancel(); exo.stop(); exo.clearMediaItems(); stream = null; quality = 0; video = x; pos = at; dur = 0; playing = true; embed = Embed(x, at) }
+
+    /** Что сообщил встроенный плеер. */
+    fun heard(s: String) {
+        val e = embed ?: return; val (what, sec) = embedEvent(s) ?: return; val t = (sec * 1000).toLong()
+        when (what) {
+            "boot" -> { if (!e.ready) { e.ready = true; e.asked = e.age - 500 } }
+            "duration" -> if (t > 0) dur = t
+            // При запуске плеер сам шлёт «пауза» и время 0: началом считаем только пошедшее видео
+            "timeupdate" -> { if (!e.started && t < 150) return; e.idle = 0
+                if (!e.started) { e.started = true; e.send("duration"); if (e.at > 3000) e.send("seek", e.at / 1000.0); if (asked > 0) android.util.Log.i("YAnimeTV", "Старт ${e.video.player} за ${System.currentTimeMillis() - asked} мс"); asked = 0 }
+                // Пока перемотка к месту остановки не сработала, старое время не показываем: оно затёрло бы историю
+                if (seekTo == null && (e.at <= 3000 || t > e.at - 5000 || e.age - e.asked > 8000)) { pos = t; busy = false }
+                if (dur > 0 && t >= dur - 700) ended()
+            }
+            "play", "pause" -> { e.running = what == "play"; e.ranAt = e.age; if (e.started) playing = e.running }
+            "ended", "end" -> if (e.started) ended()
+        }
+    }
+    fun embedFailed() { val v = video ?: return; val at = pos; embed = null; busy = true; job?.cancel(); job = ui.scope.launch { start(v, at) } }
+
+    /** Плеер сам следит за связью, а мы за тем, чтобы он вообще запустился. */
+    private fun watch(e: Embed, ms: Long) {
+        e.age += ms; e.idle += ms
+        if (!e.started) {
+            if (!e.ready && e.age > 20_000) { embedFailed(); return }
+            // Человек нажал «ОК» на серии: передаём это нажатие кнопке в центре плеера. Он может ответить
+            // «играю» и остаться стоять, поэтому верим только пошедшему времени.
+            // Командой включаем в самом крайнем случае: лучше без звука, чем никак
+            if (e.ready && playing && e.age - e.asked > 1500 && (!e.running || e.age - e.ranAt > 2200)) { e.asked = e.age; if (e.age < 14_000) e.tap(Offset(.5f, .5f)) else e.send("play") }
+            if (e.age > 15_000 && !e.hinted) { e.hinted = true; ui.say("Если на экране реклама, её закрывает кнопка «Указатель»") }
+            busy = !e.hinted
+        } else { if (dur <= 0 && e.age - e.asked > 2000) { e.asked = e.age; e.send("duration") }; busy = playing && e.idle > 2500 }
+    }
+    private fun jump(t: Long) { embed?.send("seek", t / 1000.0) ?: exo.seekTo(t) }
+
     /** [at] = null: смена качества на том же месте. Старое видео играет, пока не найдено новое, и остаётся, если новое не отвечает. */
     private fun run(x: Video, s: Stream, q: Int, at: Long?, play: Boolean = true) {
-        stalled = 0; picking?.cancel()
-        if (at != null) { quality = q; pos = at; exo.playWhenReady = play } else if (s.hls) ui.say("Включаю ${q}p…")
+        stalled = 0; picking?.cancel(); embed = null
+        if (at != null) { quality = q; pos = at; exo.playWhenReady = play; playing = play } else if (s.hls) ui.say("Включаю ${q}p…")
         picking = ui.scope.launch {
             val hit = if (s.hls) ui.app.streams.live(s, q, other = at != null) else q to s.urls.getValue(q); ensureActive(); stalled = 0
             if (hit == null) { if (at == null) { want = quality; ui.say("${q}p сейчас не отвечает, осталось ${quality}p") } else { retries = maxOf(retries, 2); failed() }; return@launch }
@@ -188,33 +227,35 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         run(x, found.getValue(x.id), q, null)
     }
     fun speed(x: Float) { speed = x; exo.setPlaybackSpeed(x) }
-    fun toggle() { exo.playWhenReady = !exo.playWhenReady; if (!exo.playWhenReady) save(gap = 60_000) }
+    fun toggle() { embed?.let { e -> playing = !playing; e.send(if (playing) "play" else "pause"); if (!playing) save(gap = 60_000); return }; exo.playWhenReady = !exo.playWhenReady; if (!exo.playWhenReady) save(gap = 60_000) }
     fun episode(e: String?) { if (e == null) return; save(); load(e, null) }
 
     fun seek(dir: Int, repeat: Int) {
         if (dur <= 0) return; val k = 1 + minOf(repeat / 6, 8)
         val t = ((seekTo ?: pos) + dir * set.step * 1000L * k).coerceIn(0, dur - 1000); seekTo = t; refused.clear(); countdown = 0f
-        seekJob?.cancel(); seekJob = ui.scope.launch { delay(420); exo.seekTo(t); pos = t; delay(500); seekTo = null }
+        seekJob?.cancel(); seekJob = ui.scope.launch { delay(420); jump(t); pos = t; delay(500); seekTo = null }
     }
 
     private fun tick(ms: Long) {
         if (error != null) return
+        val e = embed; if (e != null) { watch(e, ms); if (embed == null) return }
         // Сервер может принять соединение и замолчать: ExoPlayer тогда ждёт бесконечно
-        if (picking?.isActive == true) stalled = 0 else if (exo.playbackState == Player.STATE_BUFFERING && exo.bufferedPosition <= lastBuffered) { stalled += ms; if (stalled > 7000) { failed(); return } } else stalled = 0
+        if (e != null || picking?.isActive == true) stalled = 0 else if (exo.playbackState == Player.STATE_BUFFERING && exo.bufferedPosition <= lastBuffered) { stalled += ms; if (stalled > 7000) { failed(); return } } else stalled = 0
         lastBuffered = exo.bufferedPosition
-        if (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_ENDED) { if (seekTo == null) pos = exo.currentPosition; dur = exo.duration.coerceAtLeast(0) }
-        if (exo.isPlaying) { seconds += (pos / 1000).toInt(); watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save(gap = 5 * 60_000) }
+        if (e == null && (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_ENDED)) { if (seekTo == null) pos = exo.currentPosition; dur = exo.duration.coerceAtLeast(0) }
+        val run = if (e != null) e.started && playing && e.idle < 1500 else exo.isPlaying
+        if (run) { seconds += (pos / 1000).toInt(); watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save(gap = 5 * 60_000) }
         val v = video ?: return; if (dur <= 0 || seekTo != null) return
         val sec = (pos / 1000).toInt(); val op = v.opening; val end = endingOf(v, (dur / 1000).toInt())
         val inOp = op != null && sec in op.start until op.end - 2; val inEnd = sec >= end.start && next != null
         when {
-            inOp && "op" !in refused && set.opening != "off" -> if (set.opening == "auto") { refused += "op"; exo.seekTo(op!!.end * 1000L); ui.say("Опенинг пропущен") } else offer = "op"
-            inEnd && "next" !in refused && set.ending != "off" -> if (set.ending == "auto" && hasEnding(v, (dur / 1000).toInt())) { ui.say("Эндинг пропущен"); goNext() } else { offer = "next"; if (set.autonext && exo.isPlaying) { countdown += ms / 8000f; if (countdown >= 1f) goNext() } }
+            inOp && "op" !in refused && set.opening != "off" -> if (set.opening == "auto") { refused += "op"; jump(op!!.end * 1000L); ui.say("Опенинг пропущен") } else offer = "op"
+            inEnd && "next" !in refused && set.ending != "off" -> if (set.ending == "auto" && hasEnding(v, (dur / 1000).toInt())) { ui.say("Эндинг пропущен"); goNext() } else { offer = "next"; if (set.autonext && run) { countdown += ms / 8000f; if (countdown >= 1f) goNext() } }
             else -> { offer = null; countdown = 0f }
         }
     }
 
-    fun skipOpening() { video?.opening?.let { refused += "op"; offer = null; exo.seekTo(it.end * 1000L); pos = it.end * 1000L } }
+    fun skipOpening() { video?.opening?.let { refused += "op"; offer = null; jump(it.end * 1000L); pos = it.end * 1000L } }
     fun stay() { refused += "next"; offer = null; countdown = 0f }
     /** Переход с титров считает серию досмотренной. */
     fun goNext() { val n = next ?: return; countdown = 0f; save(done = true); load(n, 0) }
@@ -227,8 +268,8 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         val x = d ?: return; if (dur <= 0 || ep.isEmpty() || !done && pos < 5000) return
         report(done, gap); val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, order, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
     }
-    fun pause() { exo.playWhenReady = false; save() }
-    fun release() { save(); released = true; job?.cancel(); picking?.cancel(); seekJob?.cancel(); exo.release() }
+    fun pause() { embed?.let { playing = false; it.send("pause") }; exo.playWhenReady = false; save() }
+    fun release() { save(); released = true; job?.cancel(); picking?.cancel(); seekJob?.cancel(); embed = null; exo.release() }
 }
 
 @OptIn(UnstableApi::class)
@@ -236,7 +277,8 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
 fun PlayerScreen(ui: Ui, id: Int, first: String?) {
     val l = LocalLook.current; val page = LocalPage.current; val vm = remember { PlayerVm(ui, id, first) }
     var shown by remember { mutableStateOf(true) }; var panel by remember { mutableStateOf<String?>(null) }; var target by remember { mutableStateOf("pp") }; var touched by remember { mutableLongStateOf(0L) }
-    val root = remember { FocusRequester() }; val offer = vm.offer; val err = vm.error != null; val visible = shown || err || panel != null
+    val root = remember { FocusRequester() }; val offer = vm.offer; val err = vm.error != null; var ptr by remember { mutableStateOf<Offset?>(null) }; val visible = (shown || err || panel != null) && ptr == null
+    if (vm.embed == null && ptr != null) ptr = null
     fun leave() { ui.back() }
     DisposableEffect(Unit) { onDispose { vm.release() } }
     val owner = LocalLifecycleOwner.current
@@ -248,7 +290,7 @@ fun PlayerScreen(ui: Ui, id: Int, first: String?) {
         when { panel != null -> page.focus("sel") || page.focus("opt:0"); err -> page.focus("retry"); offer != null && !shown -> page.focus("offer"); shown -> { page.focus(target) || page.focus("pp"); target = "pp" }; else -> runCatching { root.requestFocus() } }
     }
     LaunchedEffect(shown, panel, vm.playing, vm.busy, touched, err) { if (shown && panel == null && vm.playing && !vm.busy && !err) { delay(4500); shown = false } }
-    BackHandler { when { panel != null -> { target = "panel:$panel"; panel = null }; shown && vm.playing && !err && !vm.busy -> shown = false; else -> leave() } }
+    BackHandler { when { ptr != null -> { ptr = null; shown = true }; panel != null -> { target = "panel:$panel"; panel = null }; shown && vm.playing && !err && !vm.busy -> shown = false; else -> leave() } }
 
     Box(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
         val n = e.nativeKeyEvent; val down = n.action == KeyEvent.ACTION_DOWN; if (down) touched = n.eventTime
@@ -259,6 +301,11 @@ fun PlayerScreen(ui: Ui, id: Int, first: String?) {
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (down) vm.seek(1, n.repeatCount); return@onPreviewKeyEvent true }
             KeyEvent.KEYCODE_MEDIA_REWIND -> { if (down) vm.seek(-1, n.repeatCount); return@onPreviewKeyEvent true }
         }
+        ptr?.let { p -> val s = .012f * (1 + minOf(n.repeatCount, 14) / 3f)
+            val d = when (n.keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> Offset(-s, 0f); KeyEvent.KEYCODE_DPAD_RIGHT -> Offset(s, 0f); KeyEvent.KEYCODE_DPAD_UP -> Offset(0f, -s * 1.6f); KeyEvent.KEYCODE_DPAD_DOWN -> Offset(0f, s * 1.6f); else -> null }
+            if (d != null) { if (down) ptr = Offset((p.x + d.x).coerceIn(.005f, .995f), (p.y + d.y).coerceIn(.01f, .99f)); return@onPreviewKeyEvent true }
+            if (n.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || n.keyCode == KeyEvent.KEYCODE_ENTER) { if (!down) vm.embed?.tap(p); return@onPreviewKeyEvent true }
+            return@onPreviewKeyEvent false }
         if (visible) return@onPreviewKeyEvent false
         when (n.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> if (offer == "next") false else { if (down) vm.seek(if (n.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1, n.repeatCount); true }
@@ -268,13 +315,16 @@ fun PlayerScreen(ui: Ui, id: Int, first: String?) {
             else -> false
         }
     }) {
-        AndroidView({ c -> PlayerView(c).apply { useController = false; player = vm.exo; isFocusable = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS; setShutterBackgroundColor(android.graphics.Color.BLACK) } }, Modifier.fillMaxSize(), onRelease = { it.player = null })
+        val em = vm.embed
+        if (em != null) key(em) { EmbedView(em, vm::heard, vm::embedFailed) } else AndroidView({ c -> PlayerView(c).apply { useController = false; player = vm.exo; isFocusable = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS; setShutterBackgroundColor(android.graphics.Color.BLACK) } }, Modifier.fillMaxSize(), onRelease = { it.player = null })
         Box(Modifier.size(1.dp).focusRequester(root).focusable())
         if (vm.busy && !err) Dots(Modifier.align(Alignment.Center), Color.White)
         if (l.manga && !vm.playing && panel == null && !err && !vm.busy) Outlined("Пауза", 88.sp, if (l.theme == "night") Color.White else l.bg, Modifier.align(Alignment.Center).offset(y = (-40).dp).graphicsLayer { rotationZ = -7f })
         AnimatedVisibility(vm.seekTo != null && !visible, Modifier.align(Alignment.Center), fadeIn(), fadeOut()) { T(clock(vm.seekTo ?: vm.pos), 44.sp, color = Color.White, w = FontWeight.Bold, head = true) }
-        AnimatedVisibility(visible, Modifier.fillMaxSize(), fadeIn(), fadeOut()) { Controls(ui, vm, panel, { p -> target = "panel:$panel"; panel = p }) }
-        if (offer != null && panel == null && !err) Row(Modifier.align(Alignment.BottomEnd).padding(end = 34.dp, bottom = if (visible) 172.dp else 40.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+        AnimatedVisibility(visible, Modifier.fillMaxSize(), fadeIn(), fadeOut()) { Controls(ui, vm, panel, { p -> if (p == "ptr") { ptr = Offset(.5f, .5f); panel = null; shown = false; target = "panel:ptr" } else { target = "panel:$panel"; panel = p } }) }
+        ptr?.let { p -> Spacer(Modifier.fillMaxSize().drawBehind { val c = Offset(p.x * size.width, p.y * size.height); drawCircle(Color.White, 10.dp.toPx(), c, .85f); drawCircle(Color(0xFFE02D21), 6.dp.toPx(), c) })
+            T("Стрелки двигают указатель, «ОК» нажимает, «Назад» возвращает управление", 11.5.sp, Modifier.align(Alignment.TopCenter).padding(top = 14.dp).background(Color(0xCC000000), RoundedCornerShape(l.r)).padding(horizontal = 12.dp, vertical = 5.dp), Color.White, FontWeight.SemiBold) }
+        if (offer != null && panel == null && !err && ptr == null) Row(Modifier.align(Alignment.BottomEnd).padding(end = 34.dp, bottom = if (visible) 172.dp else if (vm.embed != null) 104.dp else 40.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
             if (offer == "op") Offer("Пропустить опенинг", 0f, "offer") { vm.skipOpening() }
             else { Column(Modifier.background(Color(0xCC000000), RoundedCornerShape(l.r)).padding(horizontal = 12.dp, vertical = 5.dp)) { T("Дальше", 10.sp, color = Color.White); T("Серия ${vm.next}", 13.sp, color = Color.White, w = FontWeight.Bold) }; Offer("Включить", vm.countdown, "offer") { vm.goNext() }; Offer("Досмотреть титры", 0f, "stay") { vm.stay() } }
         }
@@ -309,7 +359,7 @@ private fun Controls(ui: Ui, vm: PlayerVm, panel: String?, open: (String?) -> Un
             Timeline(vm); Spacer(Modifier.height(9.dp))
             val page = LocalPage.current
             Row(Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Down) page.focus(if (movie) "panel:dub" else "panel:eps") } }.focusGroup(), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-                val items = listOfNotNull(if (movie) null else Triple("eps", Ic.List, "Серии"), Triple("dub", Ic.Mic, cut(vm.video?.dub ?: "Озвучка", 18)), Triple("q", Ic.Hd, if (vm.quality > 0) "${vm.quality}p" else "Качество"), Triple("sp", Ic.Speed, SPEEDS.firstOrNull { it.first == vm.speed }?.second ?: "${vm.speed}×"))
+                val items = listOfNotNull(if (movie) null else Triple("eps", Ic.List, "Серии"), Triple("dub", Ic.Mic, cut(vm.video?.dub ?: "Озвучка", 18)), if (vm.embed != null) Triple("ptr", Ic.Play, "Указатель") else null, if (vm.embed != null) null else Triple("q", Ic.Hd, if (vm.quality > 0) "${vm.quality}p" else "Качество"), if (vm.embed != null) null else Triple("sp", Ic.Speed, SPEEDS.firstOrNull { it.first == vm.speed }?.second ?: "${vm.speed}×"))
                 items.forEach { (k, i, t) -> Box { Ctl(i, t, "panel:$k") { open(k) }; if (l.manga && panel == k) Box(Modifier.above()) { Bubble(vm, k) { open(null) } } } }
             }
         }

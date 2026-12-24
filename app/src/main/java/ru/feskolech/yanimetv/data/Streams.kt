@@ -33,7 +33,11 @@ data class Stream(val urls: Map<Int, String>, val hls: Boolean, val backup: Stri
 const val BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
 
 /** Плееры, из которых приложение умеет брать поток, в порядке предпочтения. */
-val PLAYERS = listOf("Kodik", "CVH", "Aksor")
+val PLAYERS = listOf("Kodik", "CVH", "Aksor", "Alloha")
+/** Прямого потока Alloha не даёт, поэтому показываем её собственный плеер. Нужна, только если озвучки нет в других местах. */
+fun Video.isEmbed() = player.contains("Alloha", true)
+/** Сообщение встроенного плеера: событие и время в секундах. У "boot" вместо времени 1, если зритель уже нажал «играть». */
+internal fun embedEvent(s: String): Pair<String, Double>? = runCatching { Json.parseToJsonElement(s).obj }.getOrNull()?.let { o -> if (o["__ap"].str == "boot") "boot" to o["p"].num else o["event"].str.takeIf { it.isNotEmpty() }?.let { it to o["time"].num } }
 /** Источники, у которых бывает 1080p. */
 fun Video.isFullHd() = isCvh() || player.contains("Aksor", true)
 fun Video.isCvh() = player.contains("CVH", true)
