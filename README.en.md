@@ -27,10 +27,12 @@
 - Kodik, CVH and Aksor sources. The app takes the one that has the quality you want and moves to another if a server goes silent.
 - Openings and endings are skipped with a button or automatically, and the next episode starts after a countdown.
 - Remembers where you stopped and which dub you chose for each title.
+- Unfinished episodes appear in the "Play Next" row on the TV home screen: press one and it starts right away.
 
 **Home and title page**
-- New episodes, "Continue watching", what airs today, and recommendations based on your favorite genres.
+- New episodes, "Continue watching", new in favorites, what airs today, and recommendations based on your favorite genres.
 - All episodes in one grid: watched ones are filled in, and the current one fills up as you watch.
+- Filler and recap episodes are marked with a dot, and the app can skip them if you like. Not every title has this data.
 - Watch order for seasons and movies, similar titles, and the date of the next episode.
 
 **Catalog and search**
@@ -142,7 +144,7 @@ No, you can watch right away. Signing in to YummyAnime is only needed to share f
 <details>
 <summary><b>Where is my data stored?</b></summary>
 
-Favorites, history and settings are stored on the TV. Your password is not saved, only a sign-in token. The app has no analytics and no ads of its own: it talks to YummyAnime, the video players, and GitHub for updates.
+Favorites, history and settings are stored on the TV. Your password is not saved, only a sign-in token. The app has no analytics and no ads of its own: it talks to YummyAnime, the video players, the open Tenrai database for filler marks, and GitHub for updates.
 </details>
 <details>
 <summary><b>It won't install over the old version</b></summary>

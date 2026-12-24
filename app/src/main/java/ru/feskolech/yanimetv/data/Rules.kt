@@ -74,3 +74,15 @@ fun mergeHistory(local: Map<Int, Progress>, remote: List<Watched>): Map<Int, Pro
 
 /** Серия досмотрена, а следующая уже вышла: ставим её. */
 fun advance(p: Progress, eps: List<String>, show: Boolean): Progress = if (p.part < DONE) p else eps.getOrNull(eps.indexOf(p.ep).takeIf { it >= 0 }?.plus(1) ?: -1)?.let { p.copy(ep = it, pos = 0, dur = 0, hidden = p.hidden && !show) } ?: p
+
+/* ---------- новое и главный экран ---------- */
+
+private const val TWO_WEEKS = 14 * 24 * 3600L
+/** Что вышло у избранных тайтлов за две недели и ещё не просмотрено. Время в секундах. */
+fun freshFav(fav: List<Anime>, sched: List<Anime>, seen: Map<Int, Progress>, now: Long): List<Anime> {
+    val ids = fav.map { it.id }.toSet()
+    return sched.filter { a -> val p = seen[a.id]; a.id in ids && a.aired > 0 && a.prevAt in now - TWO_WEEKS..now && !(p != null && ("${a.aired}" in p.seen || p.ep == "${a.aired}" && p.part >= DONE)) }.distinctBy { it.id }.sortedByDescending { it.prevAt }
+}
+
+/** Что отдать главному экрану телевизора: недосмотренное за два месяца. */
+fun shelf(d: UserData, now: Long): List<Progress> = if (!d.settings.shelf) emptyList() else d.progress.values.filter { !it.hidden && now - it.at < 60 * 24 * 3600_000L }.sortedByDescending { it.at }.take(8)

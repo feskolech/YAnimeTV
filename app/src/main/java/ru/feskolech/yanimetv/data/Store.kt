@@ -19,6 +19,8 @@ data class Settings(
     val style: String = "kino", val kinoTheme: String = "poster", val mangaTheme: String = "mag", val ui: Float = 1f, val menu: String = "names",
     val quality: Int = 1080, val voice: String = "any", val speed: Float = 1f, val step: Int = 10,
     val clock: String = "off", val opening: String = "button", val ending: String = "button", val autonext: Boolean = true,
+    /** Филлеры: "mark" помечать, "skip" ещё и пропускать, "off" не трогать. */
+    val filler: String = "mark", val shelf: Boolean = true,
 )
 
 @Serializable

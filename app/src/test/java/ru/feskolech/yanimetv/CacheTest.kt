@@ -64,6 +64,17 @@ class CacheTest {
         val a = api(); a.details(5); a.details(5, fresh = true); assertEquals("только что загружено", 1, count("GET /anime/5"))
         disk.write("/anime/6?need_videos=true", """{"anime_id":6,"title":"Старое","anime_status":{"alias":"released"}}""", System.currentTimeMillis() - 3600_000); assertEquals("Старое", a.details(6).anime.title); assertEquals("T", a.details(6, fresh = true).anime.title)
     }
+    @Test fun marksAreLoadedWholeAndOnce() = runBlocking {
+        val node = MockWebServer(); var broken = true; val asked = java.util.concurrent.atomic.AtomicInteger()
+        node.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse { asked.incrementAndGet(); val two = request.requestUrl!!.queryParameter("page") == "2"
+            if (two && broken) return MockResponse().setResponseCode(429)
+            return MockResponse().setBody(if (two) """{"pagination":{"has_next_page":false},"data":[{"mal_id":101,"filler":false,"recap":true}]}""" else """{"pagination":{"has_next_page":true},"data":[{"mal_id":1,"filler":false,"recap":false},{"mal_id":2,"filler":true,"recap":false}]}""") } }
+        node.start()
+        try {
+            val m = MarksApi(OkHttpClient(), disk, node.url("").toString().trimEnd('/')); assertNull("половина списка не годится", m.get(20, false)); broken = false
+            assertEquals(Marks(101, setOf("2", "101")), m.get(20, false)); val n = asked.get(); assertEquals(Marks(101, setOf("2", "101")), m.get(20, false)); assertEquals(n, asked.get())
+        } finally { node.shutdown() }
+    }
     @Test fun quotaIsReadFromAnswer() = runBlocking {
         val a = api(); a.feed(); assertFalse(a.quota!!.low); left = 900; a.genres(); assertTrue(a.quota!!.low); assertFalse(a.quota!!.out); left = 0; a.similar(1); assertTrue(a.quota!!.out); assertFalse("новый месяц", Quota(20000, 0, 1).out)
     }

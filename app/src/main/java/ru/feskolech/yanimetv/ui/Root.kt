@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.feskolech.yanimetv.App
 import ru.feskolech.yanimetv.data.Anime
+import ru.feskolech.yanimetv.data.Details
 import ru.feskolech.yanimetv.data.MONTHS
 import ru.feskolech.yanimetv.data.cut
 import ru.feskolech.yanimetv.data.meta
@@ -107,6 +108,11 @@ class Ui(val app: App) {
     }
     fun say(s: String) { toast = s; toastJob?.cancel(); toastJob = scope.launch { delay(2400); toast = null } }
     fun fav(a: Anime) { val on = store.toggleFav(a); app.sync.fav(a.id, on); say(if (on) "Добавлено в избранное" else "Убрано из избранного") }
+    /** Филлеры и пересказы тайтла. У фильмов и коротких сериалов их не ищем. */
+    suspend fun extra(d: Details): Set<String> {
+        if (store.now.settings.filler == "off" || d.mal <= 0 || d.anime.isMovie || d.episodes.size <= 12) return emptySet()
+        val on = d.anime.status == "ongoing"; return app.marks.get(d.mal, on)?.fit(d.episodes, on).orEmpty()
+    }
     fun login() = push(Screen.Login)
     fun remind(a: Anime) = say(if (store.toggleRemind(a)) "Тайтл в списке ожидания" else "Убрано из ожидания")
     fun close() = scope.cancel()

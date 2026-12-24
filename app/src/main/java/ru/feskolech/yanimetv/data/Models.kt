@@ -48,7 +48,7 @@ enum class DubKind(val label: String) { Dub("Дубляж"), Voice("Озвучк
 data class Related(val anime: Anime, val relation: String)
 
 data class Details(
-    val anime: Anime, val videos: List<Video>, val related: List<Related>, val shots: List<Pair<String, String>>, val studios: List<String>,
+    val anime: Anime, val videos: List<Video>, val related: List<Related>, val shots: List<Pair<String, String>>, val studios: List<String>, val mal: Int = 0,
 ) {
     /** Номера серий по порядку: «1», «2», «12.5». */
     val episodes: List<String> = videos.map { it.ep }.distinct().sortedWith(compareBy({ it.toDoubleOrNull() ?: Double.MAX_VALUE }, { it }))
@@ -95,5 +95,5 @@ fun JsonObject.toDetails(): Details = Details(
     toAnime(), this["videos"].arr.mapNotNull { it.obj?.toVideo() }.filter { it.ep.isNotEmpty() && it.iframe.isNotEmpty() },
     this["viewing_order"].arr.mapNotNull { v -> v.obj?.let { Related(it.toAnime(), it["data"].obj?.get("text").str) } },
     this["random_screenshots"].arr.mapNotNull { s -> s.obj?.let { it["episode"].str to fullUrl(it["sizes"].obj?.get("full").str) } }.filter { it.second.isNotEmpty() },
-    this["studios"].arr.map { it.obj?.get("title").str },
+    this["studios"].arr.map { it.obj?.get("title").str }, this["remote_ids"].obj?.get("myanimelist_id").int,
 )

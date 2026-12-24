@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 import ru.feskolech.yanimetv.data.*
 import java.util.Calendar
 
-private class TitleModel(ui: Ui, id: Int) { val d = Load(ui.scope) { ui.api.details(id) }; val similar = Load(ui.scope) { ui.api.similar(id) } }
+private class TitleModel(ui: Ui, id: Int) { val d = Load(ui.scope) { ui.api.details(id) }; val similar = Load(ui.scope) { ui.api.similar(id) }; var extra by mutableStateOf(emptySet<String>()) }
 
 @Composable
 fun TitleScreen(ui: Ui, id: Int) {
@@ -33,10 +33,11 @@ fun TitleScreen(ui: Ui, id: Int) {
     if (d == null) { Box(Modifier.fillMaxSize().padding(start = padStart(), top = padTop())) { if (m.d.error) Message(ui.err) { m.d.reload() } else Dots(Modifier.align(Alignment.Center)) }; return }
     val a = d.anime; rememberTint(a.poster)
     LaunchedEffect(a.id, Tint.known[a.poster]) { Tint.known[a.poster]?.let { Tint.color = it }; ui.backdrop = a to d.cover }
+    LaunchedEffect(d) { m.extra = ui.extra(d); ui.store.advance(a.id, if (ui.store.now.settings.filler == "skip") line(d.episodes, m.extra, ui.store.now.progress[a.id]?.ep) else d.episodes) }
     val scroll = rememberScrollState()
     KeepInView(.16f) { Column(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp).verticalScroll(scroll)) {
         Box(Modifier.topOf(scroll)) { if (l.manga) MangaHead(ui, d) else KinoHead(ui, d) }
-        if (!a.isMovie && d.episodes.isNotEmpty()) { Section("Серии", episodesNote(a)) { EpisodeNumbers(ui, d) } }
+        if (!a.isMovie && d.episodes.isNotEmpty()) { Section("Серии", listOf(episodesNote(a), if (m.extra.isNotEmpty()) "с точкой: филлеры и пересказы, их ${m.extra.size}" else "").filter { it.isNotEmpty() }.joinToString(" · ")) { EpisodeNumbers(ui, d, m.extra) } }
         val rel = remember(d) { if (d.related.none { it.anime.id != a.id }) emptyList() else (d.related.filter { it.anime.id != a.id } + Related(a, "вы здесь")).sortedBy { if (it.anime.year > 0) it.anime.year else 9999 } }
         if (rel.isNotEmpty()) Section("Порядок просмотра") { Strip(rel, padStart(), 10.dp) { i, r, mod, f -> RelatedCard(r, i, r.anime.id == a.id, mod, f) { if (r.anime.id != a.id) ui.open(r.anime) } } }
         m.similar.value?.takeIf { it.isNotEmpty() }?.let { s -> Section("Похожее") { Strip(s, padStart() - 4.dp, 8.dp) { i, x, mod, f -> Cell(x, x.meta(), { ui.open(x) }, mod.width(108.dp), "sim:$i", onLong = { quickMenu(ui, x) }, onFocus = f) } } }
@@ -67,7 +68,6 @@ private fun Facts(d: Details) { val l = LocalLook.current; val a = d.anime
 
 @Composable
 private fun Actions(ui: Ui, d: Details) {
-    LaunchedEffect(d) { ui.store.advance(d.anime.id, d.episodes) }
     val u by ui.store.data.collectAsState(); val a = d.anime; val p = u.progress[a.id]; val fav = u.fav.any { it.id == a.id }; val wait = u.remind.any { it.id == a.id }
     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         if (d.episodes.isEmpty()) Btn(if (wait) "Вы ждёте этот тайтл" else "Жду выхода", { ui.remind(a) }, icon = if (wait) Ic.Check else Ic.Bell, main = true, key = "main")
@@ -117,22 +117,23 @@ private fun MangaHead(ui: Ui, d: Details) { val l = LocalLook.current
 const val CHUNK = 60
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EpisodeNumbers(ui: Ui, d: Details) {
+private fun EpisodeNumbers(ui: Ui, d: Details, extra: Set<String>) {
     val u by ui.store.data.collectAsState(); val p = u.progress[d.anime.id]; val parts = d.episodes.chunked(CHUNK); var part by rememberSaveable { mutableIntStateOf(0) }; val gp = rememberGroup(); val ge = remember(part) { GroupMemory() }
     Column(Modifier.padding(start = padStart(), end = 26.dp), Arrangement.spacedBy(9.dp)) {
         if (parts.size > 1) FlowRow(Modifier.group(gp, 0, fresh = true), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) { parts.forEachIndexed { i, x -> Btn(if (x.size == 1) x[0] else "${x.first()}–${x.last()}", { part = i }, Modifier.groupItem(gp, i), sel = i == part, small = true, key = "part:$i") } }
-        FlowRow(Modifier.group(ge, 0, fresh = true), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { parts.getOrElse(part) { emptyList() }.forEachIndexed { i, ep -> Num(ep, p != null && ep in p.seen, p?.ep == ep && !p.hidden, p?.part ?: 0f, "ep:$ep", Modifier.groupItem(ge, i)) { ui.play(d.anime.id, ep) } } }
+        FlowRow(Modifier.group(ge, 0, fresh = true), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { parts.getOrElse(part) { emptyList() }.forEachIndexed { i, ep -> Num(ep, p != null && ep in p.seen, p?.ep == ep && !p.hidden, p?.part ?: 0f, "ep:$ep", ep in extra, Modifier.groupItem(ge, i)) { ui.play(d.anime.id, ep) } } }
     }
 }
 
 /** Номер серии в клетке: просмотренная залита, текущая залита по прогрессу. */
 @Composable
-private fun Num(ep: String, seen: Boolean, cur: Boolean, part: Float, key: String, modifier: Modifier, onClick: () -> Unit) {
+private fun Num(ep: String, seen: Boolean, cur: Boolean, part: Float, key: String, extra: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val l = LocalLook.current; val shape = RoundedCornerShape(if (l.manga) 0.dp else 7.dp); val fill = if (!l.manga) l.acc.copy(.34f) else if (l.theme == "night") Color(0xFF5C5779) else l.bg.copy(.8f)
     Tap(onClick, modifier, key) { on ->
         Box(Modifier.graphicsLayer { if (on) { scaleX = 1.14f; scaleY = 1.14f; if (l.manga) rotationZ = -4f } }.widthIn(min = 45.dp).height(45.dp).clip(shape).background(if (on) (if (l.manga) l.acc else l.foc) else l.pan)
             .drawBehind { val k = if (seen) 1f else if (cur) part else 0f; if (!on && k > 0) drawRect(fill, Offset(0f, this.size.height * (1 - k)), Size(this.size.width, this.size.height * k)) }
             .then(if (l.manga) Modifier.border(if (cur && !on) 3.5.dp else 2.dp, if (cur && !on) l.acc else l.ink) else if (cur && !on) Modifier.border(2.dp, l.acc, shape) else Modifier).padding(horizontal = 6.dp), Alignment.Center) {
+            if (extra) Box(Modifier.align(Alignment.TopEnd).offset(1.dp, 5.dp).size(6.dp).background(if (on) (if (l.manga) Color.White else l.onFoc) else l.acc, RoundedCornerShape(50)))
             T(ep, if (ep.length > 3) 12.sp else 16.sp, color = if (on) (if (l.manga) Color.White else l.onFoc) else l.fg, w = FontWeight.SemiBold, head = true, lines = 1)
         }
     }

@@ -100,8 +100,11 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private val seconds = HashSet<Int>()
     private var released = false; private var stalled = 0L; private var lastBuffered = 0L
 
-    val next get() = d?.episodes?.let { it.getOrNull(it.indexOf(ep) + 1) }
-    val prev get() = d?.episodes?.let { it.getOrNull(it.indexOf(ep) - 1) }
+    /** Филлеры и пересказы; в режиме пропуска соседние серии ищем мимо них. */
+    var extra by mutableStateOf(emptySet<String>()); private set
+    private val order get() = d?.episodes.orEmpty().let { if (set.filler == "skip") line(it, extra, ep) else it }
+    val next get() = order.let { it.getOrNull(it.indexOf(ep) + 1) }
+    val prev get() = order.let { it.getOrNull(it.indexOf(ep) - 1) }
 
     init {
         if (ru.feskolech.yanimetv.BuildConfig.DEBUG) exo.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("YAnimeTV"))
@@ -119,7 +122,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         // Старая серия не должна досчитывать время, пока ищется новая: оно попало бы в историю новой
         exo.stop(); exo.clearMediaItems()
         job = ui.scope.launch {
-            val x = d?.takeIf { !again } ?: runCatching { ui.api.details(id, fresh = again) }.getOrElse { ensureActive(); error = ui.err; busy = false; return@launch }.also { d = it; again = false }
+            val x = d?.takeIf { !again } ?: runCatching { ui.api.details(id, fresh = again) }.getOrElse { ensureActive(); error = ui.err; busy = false; return@launch }.also { if (d == null) ui.scope.launch { extra = ui.extra(it) }; d = it; again = false }
             val p = ui.store.now.progress[id]; val e = want?.takeIf { it in x.episodes } ?: p?.ep?.takeIf { it in x.episodes } ?: x.episodes.firstOrNull()
             if (e == null) { error = "Серий пока нет"; busy = false; return@launch }
             ep = e; pos = 0; dur = 0; voices = voices(x.videos, e)
@@ -222,7 +225,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     /** На устройство пишем всегда, в аккаунт не чаще [gap]. */
     fun save(done: Boolean = false, gap: Long = 0) {
         val x = d ?: return; if (dur <= 0 || ep.isEmpty() || !done && pos < 5000) return
-        report(done, gap); val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, x.episodes, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
+        report(done, gap); val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, order, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
     }
     fun pause() { exo.playWhenReady = false; save() }
     fun release() { save(); released = true; job?.cancel(); picking?.cancel(); seekJob?.cancel(); exo.release() }
@@ -375,13 +378,13 @@ private fun Bubble(vm: PlayerVm, k: String, close: () -> Unit) {
         if (k != "eps") Options(vm, k, 270, close)
         else { val e = vm.d?.episodes.orEmpty(); val rows = remember(e) { e.chunked(6) }; val st = rememberLazyListState((e.indexOf(vm.ep) / 6 - 2).coerceAtLeast(0))
             KeepInView(.2f) { LazyColumn(Modifier.heightIn(max = 270.dp), st, contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { itemsIndexed(rows) { _, r ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { r.forEach { x -> BubbleNum(x, x == vm.ep, Modifier.weight(1f)) { vm.episode(x); close() } }; if (rows.size > 1) repeat(6 - r.size) { Spacer(Modifier.weight(1f)) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { r.forEach { x -> BubbleNum(x, x == vm.ep, x in vm.extra, Modifier.weight(1f)) { vm.episode(x); close() } }; if (rows.size > 1) repeat(6 - r.size) { Spacer(Modifier.weight(1f)) } }
             } } } }
     }
 }
 @Composable
-private fun BubbleNum(ep: String, cur: Boolean, modifier: Modifier, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
-    Tap(onClick, modifier, if (cur) "sel" else "e:$ep") { on -> Box(Modifier.graphicsLayer { if (on) { scaleX = 1.12f; scaleY = 1.12f } }.fillMaxWidth().height(38.dp).background(if (on) l.acc else if (cur) ink else Color.White).border(2.dp, ink).padding(horizontal = 2.dp), Alignment.Center) { T(ep, if (ep.length > 3) 11.sp else 13.sp, color = if (on || cur) Color.White else ink, head = true) } }
+private fun BubbleNum(ep: String, cur: Boolean, extra: Boolean, modifier: Modifier, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
+    Tap(onClick, modifier, if (cur) "sel" else "e:$ep") { on -> Box(Modifier.graphicsLayer { if (on) { scaleX = 1.12f; scaleY = 1.12f } }.fillMaxWidth().height(38.dp).background(if (on) l.acc else if (cur) ink else Color.White).border(2.dp, ink).padding(horizontal = 2.dp), Alignment.Center) { if (extra) Box(Modifier.align(Alignment.TopEnd).offset((-1).dp, 4.dp).size(5.dp).background(if (on || cur) Color.White else l.acc, RoundedCornerShape(50))); T(ep, if (ep.length > 3) 11.sp else 13.sp, color = if (on || cur) Color.White else ink, head = true) } }
 }
 
 @Composable
@@ -392,7 +395,7 @@ private fun BoxScope.EpStrip(vm: PlayerVm, close: () -> Unit) {
         Strip(d.episodes, 36.dp, 11.dp, start, bleed = true) { i, ep, mod, f -> val cur = ep == vm.ep
             Tap({ if (cur) close() else { vm.episode(ep); close() } }, mod.width(170.dp), if (cur) "sel" else "e:$ep", onFocus = f) { on -> Column {
                 Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).then(if (on) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp)) else Modifier).padding(if (on) 4.dp else 0.dp).clip(RoundedCornerShape(6.dp)).background(Color.DarkGray)) { Img(d.shot(ep) ?: d.shots.getOrNull(i % maxOf(1, d.shots.size))?.second, Modifier.fillMaxSize(), d.anime.poster, top = true) }
-                Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(6.dp)) { T("Серия $ep", 11.5.sp, color = Color.White, w = FontWeight.SemiBold); if (cur) T("идёт сейчас", 11.5.sp, color = l.acc) }
+                Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(6.dp)) { T("Серия $ep", 11.5.sp, color = Color.White, w = FontWeight.SemiBold); if (cur) T("идёт сейчас", 11.5.sp, color = l.acc) else if (ep in vm.extra) T("филлер", 11.5.sp, color = Color.White.copy(.65f)) }
             } }
         }
     }

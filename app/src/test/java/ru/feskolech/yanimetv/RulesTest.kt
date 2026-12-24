@@ -34,6 +34,24 @@ class RulesTest {
     @Test fun aksorSkipsEmptyAndEncodesSpaces() = assertEquals(mapOf(1080 to "https://x/JAM%20CLUB/1080.mpd"), parseAksor(Json.parseToJsonElement("""{"q360":null,"q1080":"https://x/JAM CLUB/1080.mpd"}""").jsonObject))
     @Test fun exactYearInFilter() { val y = Filter(year = "2019").params(); assertTrue("from_year" to "2019" in y && "to_year" to "2019" in y) }
     @Test fun versionsCompareByNumbers() { assertTrue(newer("0.10.0", "0.9.9")); assertTrue(newer("v1.0", "0.2.0")); assertTrue(!newer("0.2.0", "0.2")); assertTrue(!newer("0.1.9", "0.2.0")) }
+    @Test fun fillersAreSkippedButCurrentStays() {
+        val eps = (1..6).map { "$it" }; assertEquals(listOf("1", "4", "6"), line(eps, setOf("2", "3", "5"))); assertEquals(listOf("1", "3", "4", "6"), line(eps, setOf("2", "3", "5"), "3")); assertEquals(eps, line(eps, emptySet()))
+        val p = nextProgress(null, a, line(eps, setOf("2", "3"), "1"), "1", 990, 1000, 9); assertEquals("4", p.ep); assertEquals(listOf("1"), p.seen)
+    }
+    @Test fun marksOfAnotherCutAreIgnored() {
+        val m = Marks(12, setOf("3", "20")); assertEquals(setOf("3"), m.fit((1..12).map { "$it" }, false)); assertTrue("серий больше, чем в базе", m.fit((1..24).map { "$it" }, false).isEmpty()); assertEquals(setOf("3", "20"), m.fit((1..24).map { "$it" }, true)); assertTrue("всё подряд филлеры", Marks(2, setOf("1", "2")).fit(listOf("1", "2"), false).isEmpty())
+    }
+    @Test fun newEpisodesOnlyFromFavourites() {
+        val now = 10_000_000L; fun t(id: Int, ep: Int, ago: Long) = Anime(id, "T$id", aired = ep, prevAt = now - ago)
+        val s = listOf(t(1, 5, 3600), t(2, 7, 100), t(3, 2, 50), t(4, 9, 20 * 86400L), t(5, 3, 10))
+        val seen = mapOf(3 to Progress(s[2], "2", 990, 1000, 1), 5 to Progress(s[4], "4", 0, 0, 1, listOf("1", "2", "3")))
+        assertEquals("не избранное, просмотренное и старое не показываем", listOf(2, 1), freshFav(listOf(s[0], s[1], s[2], s[3], s[4]), s + s[0] + t(9, 1, 5), seen, now).map { it.id })
+    }
+    @Test fun shelfTakesRecentUnfinished() {
+        val now = 100L * 86400_000; fun p(id: Int, days: Int, hidden: Boolean = false) = id to Progress(Anime(id, "T"), "1", 5, 10, now - days * 86400_000L, hidden = hidden)
+        val d = UserData(progress = mapOf(p(1, 3), p(2, 1), p(3, 1, true), p(4, 70)))
+        assertEquals(listOf(2, 1), shelf(d, now).map { it.anime.id }); assertTrue(shelf(d.copy(settings = Settings(shelf = false)), now).isEmpty())
+    }
     @Test fun backupNodeKeepsSignature() { val s = Stream(mapOf(1080 to "https://vd1.okcdn.ru/?sig=a_b&id=5"), false, "vd2.okcdn.ru").moved()!!; assertEquals("https://vd2.okcdn.ru/?sig=a_b&id=5", s.urls[1080]); assertNull(s.moved()) }
     @Test fun brokenEndingIsReplaced() { assertEquals(Skip(1390, 1400), endingOf(v("1", "A", "Kodik", end = Skip(10, 90)), 1400)); assertEquals(Skip(1281, 1370), endingOf(v("1", "A", "Kodik", end = Skip(1281, 1370)), 1400)) }
 

@@ -66,6 +66,7 @@ class HomeModel(ui: Ui) {
         // Онгоинги когда-нибудь кончаются, дальше лента продолжается недавно вышедшим целиком
         rows += HomeRow("new", "Новые эпизоды", Paged(scope, { it.anime.id }) { o -> val first = feed.get().fresh; if (o == 0 && first.isNotEmpty()) first else api.list(listOf("status" to "released", "sort" to "year", "sort_forward" to "false"), o - first.size).map { Tile(it) } })
         rows += HomeRow("cont", "Продолжить просмотр", null, true)
+        rows += HomeRow("favnew", "Новое в избранном", null, true)
         rows += HomeRow("today", "Выходит сегодня", null, true)
         // Советуем по жанрам избранного и истории, а если их нет, то просто хорошее
         val d = ui.store.now; val liked = (d.fav.flatMap { it.genres } + d.progress.values.flatMap { it.anime.genres }).groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(2).map { it.key }
@@ -91,9 +92,10 @@ fun contTiles(d: UserData): List<Tile> = remember(d.progress) {
 fun HomeScreen(ui: Ui) {
     val page = LocalPage.current; val m = page.keep("home") { HomeModel(ui) }; val d by ui.store.data.collectAsState(); val l = LocalLook.current
     val cont = contTiles(d); val today = remember(m.schedule.value) { m.schedule.value?.let { week(it)[0].items.map { x -> Tile(x.anime, "${x.ep}", "Серия ${x.ep} · " + if (x.out) "уже вышла" else "выйдет в ${x.time}", x.time) } }.orEmpty() }
-    val rows = m.rows.filter { r -> when (r.key) { "cont" -> cont.isNotEmpty(); "today" -> today.isNotEmpty(); else -> !(r.paged!!.end && r.paged.items.isEmpty()) } }
+    val favnew = remember(m.schedule.value, d.fav, d.progress) { val now = System.currentTimeMillis() / 1000; freshFav(d.fav, m.schedule.value.orEmpty(), d.progress, now).map { Tile(it, "${it.aired}", "Серия ${it.aired} · ${ago(it.prevAt, now)}", "${it.aired}") } }
+    val rows = m.rows.filter { r -> when (r.key) { "cont" -> cont.isNotEmpty(); "favnew" -> favnew.isNotEmpty(); "today" -> today.isNotEmpty(); else -> !(r.paged!!.end && r.paged.items.isEmpty()) } }
     val state = rememberLazyListState(); val sc = rememberCoroutineScope()
-    fun tiles(r: HomeRow) = when (r.key) { "cont" -> cont; "today" -> today; else -> r.paged!!.items }
+    fun tiles(r: HomeRow) = when (r.key) { "cont" -> cont; "favnew" -> favnew; "today" -> today; else -> r.paged!!.items }
 
     Box(Modifier.fillMaxSize()) {
         if (!l.manga) Hero(ui, m.hero)

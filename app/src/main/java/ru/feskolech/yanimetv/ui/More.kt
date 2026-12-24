@@ -151,7 +151,9 @@ fun SettingsScreen(ui: Ui) {
         row("Что включать первым", "Ваш выбор запоминается для каждого тайтла", "voice", s.voice, listOf("any" to "Популярную озвучку", "dub" to "Дубляж", "sub" to "Субтитры")) { v -> set { it.copy(voice = v) } }
         row("Скорость по умолчанию", "Поменять можно и в плеере", "sp", s.speed, listOf(1f to "1×", 1.25f to "1,25×", 1.5f to "1,5×")) { v -> set { it.copy(speed = v) } }
         row("Шаг перемотки", "Стрелки влево и вправо в плеере", "step", s.step, listOf(5 to "5 с", 10 to "10 с", 30 to "30 с")) { v -> set { it.copy(step = v) } }
+        if (android.os.Build.VERSION.SDK_INT >= 26) row("Главный экран телевизора", "Недосмотренное в общем ряду «Продолжить просмотр»", "shelf", s.shelf, listOf(true to "Показывать", false to "Не показывать")) { v -> set { it.copy(shelf = v) } }
         head(Ic.Skip, "Пропуски")
+        row("Филлеры и пересказы", "Серии, которых нет в манге. Данные есть не у всех тайтлов", "filler", s.filler, listOf("mark" to "Помечать", "skip" to "Помечать и пропускать", "off" to "Не показывать")) { v -> set { it.copy(filler = v) } }
         val sk = listOf("auto" to "Пропускать сам", "button" to "Показывать кнопку", "off" to "Не трогать")
         row("Опенинг", "Работает там, где в базе есть тайминги", "op", s.opening, sk) { v -> set { it.copy(opening = v) } }
         row("Эндинг", "С кнопкой не пропустите сцену после титров", "ed", s.ending, sk) { v -> set { it.copy(ending = v) } }
