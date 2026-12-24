@@ -1,0 +1,72 @@
+import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+// Публичный токен приложения YummyAnime: переменная окружения или .env в корне. Приватный токен сюда не попадает.
+val env = Properties().apply { rootProject.file(".env").takeIf { it.exists() }?.reader()?.use(::load) }
+val publicToken: String = System.getenv("YANI_PUBLIC_TOKEN") ?: env.getProperty("YANI_PUBLIC_TOKEN").orEmpty()
+
+// Подпись релиза: -PsigningProperties=/путь/signing.properties (storeFile, storePassword, keyAlias, keyPassword)
+val signing: Properties? = (findProperty("signingProperties") as String?)?.let { p -> Properties().apply { file(p).reader().use(::load) } }
+
+android {
+    namespace = "ru.feskolech.yanimetv"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "ru.feskolech.yanimetv"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        buildConfigField("String", "YANI_TOKEN", "\"$publicToken\"")
+    }
+    signingConfigs {
+        if (signing != null) create("release") {
+            storeFile = file(signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
+
+dependencies {
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.ui)
+    implementation(libs.activity.compose)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.ui)
+    testImplementation(libs.junit)
+}

@@ -1,0 +1,57 @@
+package ru.feskolech.yanimetv
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.feskolech.yanimetv.data.*
+import java.io.File
+import java.util.Calendar
+
+class RulesTest {
+    private val a = Anime(1, "Тест")
+    private fun v(ep: String, dub: String, player: String, kind: DubKind = DubKind.Voice, views: Long = 1, end: Skip? = null) = Video(0, ep, dub, kind, player, "https://x/", 1400, null, end, views)
+
+    @Test fun unfinishedEpisodeKeepsPosition() = assertEquals(Progress(a, "2", 500, 1000, 9), nextProgress(null, a, listOf("1", "2", "3"), "2", 500, 1000, 9))
+    @Test fun finishedEpisodeMovesToNext() { val p = nextProgress(null, a, listOf("1", "2", "3"), "2", 950, 1000, 9); assertEquals("3", p.ep); assertEquals(0L, p.pos); assertEquals(listOf("2"), p.seen) }
+    @Test fun lastEpisodeLeavesContinueRow() = assertTrue(nextProgress(null, a, listOf("1"), "1", 990, 1000, 9).hidden)
+
+    @Test fun voicesSkipUnsupportedPlayersAndPreferKodik() {
+        val l = voices(listOf(v("1", "A", "CVH", views = 5), v("1", "A", "Kodik", views = 5), v("1", "B", "Kodik", views = 50), v("1", "C", "Alloha", views = 900), v("2", "D", "Kodik")), "1")
+        assertEquals(listOf("B", "A"), l.map { it.dub }); assertEquals("Kodik", l[1].player)
+    }
+    @Test fun voiceChoice() {
+        val l = listOf(v("1", "A", "Kodik"), v("1", "S", "Kodik", DubKind.Sub))
+        assertEquals("S", pickVoice(l, "S", "any")?.dub); assertEquals("S", pickVoice(l, null, "sub")?.dub); assertEquals("A", pickVoice(l, "нет такой", "dub")?.dub); assertNull(pickVoice(emptyList(), null, "any"))
+    }
+    @Test fun brokenEndingIsReplaced() { assertEquals(Skip(1390, 1400), endingOf(v("1", "A", "Kodik", end = Skip(10, 90)), 1400)); assertEquals(Skip(1281, 1370), endingOf(v("1", "A", "Kodik", end = Skip(1281, 1370)), 1400)) }
+
+    @Test fun kodikLinkDecodes() {
+        val plain = "//cloud.example.com/x/720.mp4:hls:manifest.m3u8"
+        val b64 = java.util.Base64.getEncoder().encodeToString(plain.toByteArray())
+        val enc = b64.map { c -> when (c) { in 'A'..'Z' -> 'A' + (c - 'A' + 8) % 26; in 'a'..'z' -> 'a' + (c - 'a' + 8) % 26; else -> c } }.joinToString("")
+        assertEquals(plain, decodeKodik(enc)); assertEquals(plain, decodeKodik(plain)); assertNull(decodeKodik("мусор")); assertNull(decodeKodik(""))
+    }
+    @Test fun kodikPageParses() {
+        val p = parseKodikPage("""<script src="/assets/js/app.player_single.abc.js"></script> var urlParams = '{"d":"yani.tv","d_sign":"s","ref":"https%3A%2F%2Fyani.tv%2F"}'; vInfo.type = 'seria'; vInfo.hash = 'h'; vInfo.id = '5';""")!!
+        assertEquals("https://yani.tv/", p.form["ref"]); assertEquals("5", p.form["id"]); assertNull(parseKodikPage("<html>"))
+        assertEquals("/ftor", kodikEndpoint("""url:atob("L2Z0b3I=")"""))
+    }
+    @Test fun qualityPick() { val s = Stream(mapOf(360 to "a", 720 to "b"), true); assertEquals(720, s.pick(1080)); assertEquals(360, s.pick(480)); assertEquals(360, s.pick(240)) }
+
+    @Test fun parsesDetails() {
+        val d = Json.parseToJsonElement("""{"anime_id":7,"title":" Имя ","poster":{"big":"//s/p.webp"},"rating":{"average":8.5},"episodes":{"aired":2,"count":12},"viewing_order":[{"anime_id":8,"title":"Б","rating":7.1,"data":{"text":"сиквел"}}],
+            "videos":[{"video_id":1,"number":"10","iframe_url":"//k/1","data":{"dubbing":"Дубляж X","player":"Плеер Kodik"},"skips":{"opening":{"time":5,"length":90}}},{"video_id":2,"number":"2","iframe_url":"//k/2","data":{"dubbing":"Субтитры","player":"Плеер CVH"},"skips":null}]}""").jsonObject.toDetails()
+        assertEquals(listOf("2", "10"), d.episodes); assertEquals("https://s/p.webp", d.anime.poster); assertEquals(Skip(5, 95), d.videos[0].opening); assertEquals(DubKind.Sub, d.videos[1].kind); assertEquals("сиквел", d.related[0].relation); assertEquals(7.1, d.related[0].anime.rating, .01)
+    }
+    @Test fun weekShowsAiredToday() {
+        val now = Calendar.getInstance().apply { set(2026, 11, 24, 15, 0, 0) }.timeInMillis
+        val w = week(listOf(a.copy(prevAt = now / 1000 - 3600, nextAt = now / 1000 + 7 * 86400, aired = 4), a.copy(id = 2, nextAt = now / 1000 + 86400, aired = 1)), now)
+        assertTrue(w[0].items.single().out); assertEquals(4, w[0].items[0].ep); assertEquals(2, w[1].items.single().ep)
+    }
+    @Test fun filterParams() { val p = Filter(kind = "movie", inc = listOf(3), rate = 9, sort = "rating").params(); assertTrue("types" to "movie" in p); assertTrue("genres" to "3" in p); assertTrue("sort_forward" to "false" in p) }
+    @Test fun storeSurvivesRestart() { val f = File.createTempFile("yani", ".json"); Store(f).apply { toggleFav(a); settings { it.copy(style = "manga") }; flush() }; val s = Store(f).now; assertEquals(1, s.fav.size); assertEquals("manga", s.settings.style); f.delete() }
+    @Test fun textHelpers() { assertEquals("1:02:03", clock(3723000)); assertEquals("5 серий", "5 ${plural(5, "серия", "серии", "серий")}"); assertEquals("Скоро", whenOut(a.copy(year = 2026, season = 1), 2026, 4)); assertEquals("Зима 2027", whenOut(a.copy(year = 2027, season = 1), 2026, 4)) }
+}

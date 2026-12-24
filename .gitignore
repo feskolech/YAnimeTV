@@ -1,0 +1,11 @@
+.env
+.claude/
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.apk
+*.jks
+*.keystore
+signing.properties
