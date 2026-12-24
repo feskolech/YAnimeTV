@@ -1,3 +1,4 @@
+<p align="center"><b>Русский</b> · <a href="README.en.md">English</a></p>
 <p align="center"><img src="docs/img/banner.webp" alt="YAnimeTV: аниме на Android TV"></p>
 <p align="center"><b>Аниме на телевизоре: новые серии, каталог, расписание и продолжение с места остановки.</b><br>Управляется обычным пультом. Без новостей, комментариев и лишних экранов.</p>
 <p align="center"><a href="https://github.com/feskolech/YAnimeTV/releases/latest"><img src="docs/img/btn-a.png" width="250" alt="Скачать APK"></a></p>
