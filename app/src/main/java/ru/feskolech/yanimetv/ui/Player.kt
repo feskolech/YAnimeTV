@@ -91,7 +91,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private var want = set.quality; private var refused = HashSet<String>(); private var job: Job? = null; private var seekJob: Job? = null
     private var tried = HashSet<Long>(); private var retries = 0; private var watched = 0L; private var savedAt = 0L; private var good = 0L
 
-    private var asked = 0L; private var picking: Job? = null
+    private var again = false; private var asked = 0L; private var picking: Job? = null
     // Всё, чем пользуется загрузка, объявлено до init: она начинается прямо в нём
     private val sources = HashMap<Long, Deferred<Stream?>>()
     /** Найденные потоки серии: из них складывается список качеств. */
@@ -119,7 +119,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         // Старая серия не должна досчитывать время, пока ищется новая: оно попало бы в историю новой
         exo.stop(); exo.clearMediaItems()
         job = ui.scope.launch {
-            val x = d ?: runCatching { ui.api.details(id) }.getOrElse { ensureActive(); error = ERR; busy = false; return@launch }.also { d = it }
+            val x = d?.takeIf { !again } ?: runCatching { ui.api.details(id, fresh = again) }.getOrElse { ensureActive(); error = ui.err; busy = false; return@launch }.also { d = it; again = false }
             val p = ui.store.now.progress[id]; val e = want?.takeIf { it in x.episodes } ?: p?.ep?.takeIf { it in x.episodes } ?: x.episodes.firstOrNull()
             if (e == null) { error = "Серий пока нет"; busy = false; return@launch }
             ep = e; pos = 0; dur = 0; voices = voices(x.videos, e)
@@ -175,7 +175,8 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         if (retries == 1) { val m = s.moved() ?: s; stream = m; run(v, m, quality, at, play) } else job = ui.scope.launch { if (retries == 2) { tried.remove(v.id); sources.remove(v.id) }; start(v, at, play) }
     }
 
-    fun retry() { tried.clear(); sources.clear(); retries = 0; val v = video; if (d == null || v == null) load(ep.ifEmpty { null }, null) else { job?.cancel(); job = ui.scope.launch { start(v, pos) } } }
+    /** Сохранённые ссылки могли устареть: по просьбе повторить берём карточку заново. */
+    fun retry() { again = true; load(ep.ifEmpty { null }, pos.takeIf { it > 0 }) }
     fun voice(v: Video) { ui.store.setDub(id, v.dub); if (v.dub == video?.dub && error == null) return; tried.clear(); retries = 0; val at = pos; job?.cancel(); job = ui.scope.launch { start(v, at) } }
     fun quality(q: Int) {
         want = q; val s = stream ?: return; if (q == quality) return
@@ -184,7 +185,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         run(x, found.getValue(x.id), q, null)
     }
     fun speed(x: Float) { speed = x; exo.setPlaybackSpeed(x) }
-    fun toggle() { exo.playWhenReady = !exo.playWhenReady; if (!exo.playWhenReady) save() }
+    fun toggle() { exo.playWhenReady = !exo.playWhenReady; if (!exo.playWhenReady) save(gap = 60_000) }
     fun episode(e: String?) { if (e == null) return; save(); load(e, null) }
 
     fun seek(dir: Int, repeat: Int) {
@@ -199,7 +200,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         if (picking?.isActive == true) stalled = 0 else if (exo.playbackState == Player.STATE_BUFFERING && exo.bufferedPosition <= lastBuffered) { stalled += ms; if (stalled > 7000) { failed(); return } } else stalled = 0
         lastBuffered = exo.bufferedPosition
         if (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_ENDED) { if (seekTo == null) pos = exo.currentPosition; dur = exo.duration.coerceAtLeast(0) }
-        if (exo.isPlaying) { seconds += (pos / 1000).toInt(); watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save() }
+        if (exo.isPlaying) { seconds += (pos / 1000).toInt(); watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save(gap = 5 * 60_000) }
         val v = video ?: return; if (dur <= 0 || seekTo != null) return
         val sec = (pos / 1000).toInt(); val op = v.opening; val end = endingOf(v, (dur / 1000).toInt())
         val inOp = op != null && sec in op.start until op.end - 2; val inEnd = sec >= end.start && next != null
@@ -216,11 +217,12 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     fun goNext() { val n = next ?: return; countdown = 0f; save(done = true); load(n, 0) }
     private fun ended() { val n = next; if (n != null && set.autonext) goNext() else { save(done = true); finished = true } }
 
-    private fun report(done: Boolean = false) { val v = video; if (v != null && dur > 0) ui.app.sync.watched(v.id, ((if (done) dur else pos) / 1000).toInt(), (dur / 1000).toInt(), seconds); seconds.clear() }
+    private fun report(done: Boolean = false, gap: Long = 0) { val v = video; if (v != null && dur > 0) ui.app.sync.watched(v.id, ((if (done) dur else pos) / 1000).toInt(), (dur / 1000).toInt(), seconds, gap); seconds.clear() }
 
-    fun save(done: Boolean = false) {
+    /** На устройство пишем всегда, в аккаунт не чаще [gap]. */
+    fun save(done: Boolean = false, gap: Long = 0) {
         val x = d ?: return; if (dur <= 0 || ep.isEmpty() || !done && pos < 5000) return
-        report(done); val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, x.episodes, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
+        report(done, gap); val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, x.episodes, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
     }
     fun pause() { exo.playWhenReady = false; save() }
     fun release() { save(); released = true; job?.cancel(); picking?.cancel(); seekJob?.cancel(); exo.release() }

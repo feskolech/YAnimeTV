@@ -45,8 +45,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.feskolech.yanimetv.App
 import ru.feskolech.yanimetv.data.Anime
+import ru.feskolech.yanimetv.data.MONTHS
 import ru.feskolech.yanimetv.data.cut
 import ru.feskolech.yanimetv.data.meta
+import java.util.Calendar
 import java.util.Date
 
 sealed interface Screen {
@@ -133,7 +135,8 @@ class Paged<T : Any>(private val scope: CoroutineScope, private val id: (T) -> A
     }
 }
 
-const val ERR = "Не получилось загрузить. Проверьте интернет."
+val Ui.err: String get() = api.quota?.takeIf { it.out }?.let { q -> val c = Calendar.getInstance().apply { timeInMillis = q.reset * 1000 }
+    "YummyAnime дал приложению лимит запросов на месяц, и он кончился. Обновится ${c.get(Calendar.DAY_OF_MONTH)} ${MONTHS[c.get(Calendar.MONTH)]}. То, что вы уже открывали, работает." } ?: "Не получилось загрузить. Проверьте интернет."
 
 @Composable
 fun Root(ui: Ui, exit: () -> Unit) {

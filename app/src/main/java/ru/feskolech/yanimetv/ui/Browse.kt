@@ -80,14 +80,14 @@ fun CatalogScreen(ui: Ui) {
             Strip(chips, 4.dp, 8.dp, end = 60.dp) { i, c, mod, foc ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (i == 0) { Btn("Настроить" + if (f.extras > 0) " · ${f.extras}" else "", { ui.show("st:${f.status}") { FilterPanel(ui, m) } }, icon = Ic.Gear, sel = f.extras > 0, small = true, key = "filters", onFocus = foc)
-                        Btn("Мне повезёт", { ui.scope.launch { runCatching { ui.api.list(f.params().filter { it.first != "sort" && it.first != "sort_forward" } + ("sort" to "random"), 0, 1) }.getOrNull()?.firstOrNull()?.let { ui.open(it) } ?: ui.say("Ничего не нашлось") } }, icon = Ic.Dice, small = true, key = "lucky") }
+                        Btn("Мне повезёт", { ui.scope.launch { runCatching { ui.api.lucky(f) }.getOrNull()?.let { ui.open(it) } ?: ui.say("Ничего не нашлось") } }, icon = Ic.Dice, small = true, key = "lucky") }
                     Btn(c.first, c.third, mod, sel = f == c.second, small = true, icon = if (i < u.filters.size) Ic.HeartOn else null, key = "p:${c.first}", onFocus = foc)
                 }
             }
         }
         full("sum") { T(listOf(m.describe(), SORT.first { it.first == f.sort }.second.lowercase()).filter { it.isNotEmpty() }.joinToString(" · ").replaceFirstChar { it.uppercase() }, 11.5.sp, Modifier.padding(start = 4.dp), l.mut, lines = 1) }
     }, footer = {
-        if (p.error) full("err") { Message(ERR) { p.more() } } else if (p.end && p.items.isEmpty()) full("none") { Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) { T("Под такой набор ничего не подошло.", 14.sp); Btn("Сбросить фильтры", { m.set(Filter(f.kind)) }, key = "reset") } } else if (p.loading) full("load") { Dots(Modifier.padding(20.dp)) }
+        if (p.error) full("err") { Message(ui.err) { p.more() } } else if (p.end && p.items.isEmpty()) full("none") { Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) { T("Под такой набор ничего не подошло.", 14.sp); Btn("Сбросить фильтры", { m.set(Filter(f.kind)) }, key = "reset") } } else if (p.loading) full("load") { Dots(Modifier.padding(20.dp)) }
     })
 }
 
@@ -170,7 +170,7 @@ fun SearchScreen(ui: Ui) {
         }
         val few = m.q.trim().length < MIN_QUERY; val list = if (few) m.ideas.value.orEmpty() else m.found.orEmpty()
         KeepInView(.12f) { LazyVerticalGrid(GridCells.Adaptive(98.dp), Modifier.weight(1f).fillMaxHeight().padding(start = 22.dp), contentPadding = PaddingValues(top = if (l.manga) 16.dp else 32.dp, end = 26.dp, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(if (l.manga) 12.dp else 6.dp)) {
-            full("sum") { if (m.error) Message(ERR) { m.type(m.q) } else T(if (m.q.isBlank()) "Сейчас популярно" else if (few) "Введите хотя бы $MIN_QUERY буквы" else if (m.busy) "Ищем…" else if (list.isEmpty()) "Ничего не нашлось. Попробуйте короче или на другом языке" else "Нашлось: ${list.size}", 11.5.sp, Modifier.padding(start = 4.dp), l.mut) }
+            full("sum") { if (m.error) Message(ui.err) { m.type(m.q) } else T(if (m.q.isBlank()) "Сейчас популярно" else if (few) "Введите хотя бы $MIN_QUERY буквы" else if (m.busy) "Ищем…" else if (list.isEmpty()) "Ничего не нашлось. Попробуйте короче или на другом языке" else "Нашлось: ${list.size}", 11.5.sp, Modifier.padding(start = 4.dp), l.mut) }
             itemsIndexed(list, key = { _, a -> a.id }) { _, a -> Cell(a, a.meta(), { ui.open(a) }, Modifier, "s:${a.id}", onLong = { quickMenu(ui, a) }) }
         } }
     }

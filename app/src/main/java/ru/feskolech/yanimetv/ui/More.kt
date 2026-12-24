@@ -29,7 +29,7 @@ import java.util.Calendar
 @Composable
 fun ScheduleScreen(ui: Ui) {
     val m = LocalPage.current.keep("sched") { Load(ui.scope) { ui.api.schedule() } }; val l = LocalLook.current; val w = remember(m.value) { m.value?.let { week(it) } }
-    if (w == null) { Box(Modifier.fillMaxSize().padding(start = padStart(), top = padTop())) { if (m.error) Message(ERR) { m.reload() } else Dots(Modifier.align(Alignment.Center)) }; return }
+    if (w == null) { Box(Modifier.fillMaxSize().padding(start = padStart(), top = padTop())) { if (m.error) Message(ui.err) { m.reload() } else Dots(Modifier.align(Alignment.Center)) }; return }
     if (l.manga) WeekBoard(ui, w) else KeepInView(.2f) { LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 28.dp, bottom = 80.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item { H1("Расписание", Modifier.padding(start = padStart())) }
         items(w.filter { it.items.isNotEmpty() }, key = { it.name }) { d ->
@@ -78,7 +78,7 @@ fun SoonScreen(ui: Ui) {
     val l = LocalLook.current
     KeepInView(.2f) { LazyColumn(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp), contentPadding = PaddingValues(top = if (l.manga) 14.dp else 28.dp, bottom = 80.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { H1("Анонсы", Modifier.padding(start = padStart())) }
-        if (m.items.isEmpty()) item { Box(Modifier.padding(start = padStart())) { if (m.error) Message(ERR) { m.more() } else Dots() } }
+        if (m.items.isEmpty()) item { Box(Modifier.padding(start = padStart())) { if (m.error) Message(ui.err) { m.more() } else Dots() } }
         items(groups, key = { it.first }) { (n, list) -> Column { H2(n, Modifier.padding(start = padStart(), bottom = 7.dp)); Strip(list, padStart() - 4.dp, if (l.manga) 13.dp else 8.dp) { i, a, mod, f -> Cell(a, whenOut(a, year, q), { ui.open(a) }, mod.width(if (l.manga) 116.dp else 124.dp), "$n:$i", if (u.remind.any { it.id == a.id } && n != "Вы ждёте") "Ждёте" else "", { quickMenu(ui, a) }, f) } } }
     } }
 }

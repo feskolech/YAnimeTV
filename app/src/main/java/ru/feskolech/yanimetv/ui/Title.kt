@@ -24,13 +24,13 @@ import androidx.compose.ui.unit.sp
 import ru.feskolech.yanimetv.data.*
 import java.util.Calendar
 
-private class TitleModel(ui: Ui, id: Int) { val d = Load(ui.scope) { ui.api.details(id, fresh = true) }; val similar = Load(ui.scope) { ui.api.similar(id) } }
+private class TitleModel(ui: Ui, id: Int) { val d = Load(ui.scope) { ui.api.details(id) }; val similar = Load(ui.scope) { ui.api.similar(id) } }
 
 @Composable
 fun TitleScreen(ui: Ui, id: Int) {
     val m = LocalPage.current.keep("title") { TitleModel(ui, id) }; val l = LocalLook.current
     val d = m.d.value ?: ui.api.cached(id)
-    if (d == null) { Box(Modifier.fillMaxSize().padding(start = padStart(), top = padTop())) { if (m.d.error) Message(ERR) { m.d.reload() } else Dots(Modifier.align(Alignment.Center)) }; return }
+    if (d == null) { Box(Modifier.fillMaxSize().padding(start = padStart(), top = padTop())) { if (m.d.error) Message(ui.err) { m.d.reload() } else Dots(Modifier.align(Alignment.Center)) }; return }
     val a = d.anime; rememberTint(a.poster)
     LaunchedEffect(a.id, Tint.known[a.poster]) { Tint.known[a.poster]?.let { Tint.color = it }; ui.backdrop = a to d.cover }
     val scroll = rememberScrollState()

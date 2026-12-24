@@ -22,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** Фильтр каталога; он же хранится как «свой фильтр». */
 @Serializable
@@ -52,13 +53,32 @@ private const val FAV_LIST = 4
 
 class HttpError(val code: Int) : IOException("HTTP $code")
 
-class Api(private val http: OkHttpClient, private val token: String, private val base: String = "https://api.yani.tv") {
+class Api(private val http: OkHttpClient, private val token: String, private val base: String = "https://api.yani.tv", private val cache: Cache? = null) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val details = object : LinkedHashMap<Int, Details>(16, .75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, Details>?) = size > 40 }
-    private val lock = Mutex()
-    private var scheduleAt = 0L; private var scheduleData: List<Anime> = emptyList()
+    private val details = object : LinkedHashMap<Int, Pair<Long, Details>>(16, .75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, Pair<Long, Details>>?) = size > 40 }
+    private val locks = ConcurrentHashMap<String, Mutex>()
+    @Volatile var quota: Quota? = null; private set
 
     private suspend fun get(path: String, params: List<Pair<String, String>> = emptyList(), user: String? = null) = call("GET", path, params, user)
+
+    private fun key(path: String, params: List<Pair<String, String>>) = path + params.joinToString("&", "?") { "${it.first}=${it.second}" }
+    private fun parse(e: Cache.Entry) = runCatching { json.parseToJsonElement(e.text) }.getOrNull()
+
+    /**
+     * Общие для всех данные: сначала с диска, в сеть только за устаревшим. Одинаковые запросы, начатые одновременно, ждут первого.
+     * Если сервер не ответил, годится и старое: лучше вчерашняя карточка, чем ошибка.
+     */
+    private suspend fun kept(path: String, params: List<Pair<String, String>>, fresh: Boolean = false, good: (JsonElement, Long, Long) -> Boolean): Pair<Long, JsonElement> = withContext(Dispatchers.IO) {
+        val k = key(path, params); fun stored() = cache?.read(k)?.let { e -> parse(e)?.let { e.at to it } }
+        fun ok(e: Pair<Long, JsonElement>) = System.currentTimeMillis().let { now -> if (fresh) now - e.first in 0 until 5 * 60_000 else good(e.second, e.first, now) }
+        stored()?.takeIf(::ok)?.let { return@withContext it }
+        locks.getOrPut(k) { Mutex() }.withLock {
+            val old = stored(); if (old != null && ok(old)) return@withContext old
+            try { val r = get(path, params); val at = System.currentTimeMillis(); cache?.write(k, r.toString(), at); at to r }
+            catch (e: IOException) { if (old == null || e is HttpError && e.code == 404) throw e; old }
+        }
+    }
+    private suspend fun kept(path: String, ttl: Long, params: List<Pair<String, String>> = emptyList()) = kept(path, params) { _, at, now -> now - at in 0 until ttl }.second
 
     /** [user] — токен вошедшего. Каталог и карточки ходят без него: просроченный вход не должен их ломать. */
     private suspend fun call(method: String, path: String, params: List<Pair<String, String>> = emptyList(), user: String? = null, body: JsonObject? = null): JsonElement = withContext(Dispatchers.IO) {
@@ -66,26 +86,25 @@ class Api(private val http: OkHttpClient, private val token: String, private val
         val rq = Request.Builder().url(url).header("Lang", "ru").header("Accept", "application/json, image/webp").apply { if (token.isNotEmpty()) header("X-Application", token); if (user != null) header("Authorization", "Bearer $user") }
             .method(method, body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "{}".toRequestBody(JSON)).build()
         http.newCall(rq).execute().use { r ->
+            r.header("X-Quota-Remaining")?.toIntOrNull()?.let { quota = Quota(r.header("X-Quota-Limit")?.toIntOrNull() ?: 0, it, r.header("X-Quota-Reset")?.toLongOrNull() ?: 0) }
             if (!r.isSuccessful) throw HttpError(r.code)
             json.parseToJsonElement(r.body!!.string()).jsonObject["response"] ?: throw IOException("Пустой ответ")
         }
     }
     private fun JsonElement.list() = arr.mapNotNull { it.obj?.toAnime() }.filter { it.id > 0 }
 
-    suspend fun list(params: List<Pair<String, String>>, offset: Int, limit: Int = 30) = get("/anime", params + listOf("offset" to "$offset", "limit" to "$limit")).list()
+    suspend fun list(params: List<Pair<String, String>>, offset: Int, limit: Int = 30) = kept("/anime", Ttl.LIST, params + listOf("offset" to "$offset", "limit" to "$limit")).list()
+    suspend fun lucky(f: Filter) = get("/anime", f.params().filter { it.first != "sort" && it.first != "sort_forward" } + listOf("sort" to "random", "limit" to "1")).list().firstOrNull()
     suspend fun catalog(f: Filter, offset: Int, limit: Int = 30) = list(f.params(), offset, limit)
-    suspend fun search(q: String) = get("/search", listOf("q" to q, "limit" to "20")).list()
-    suspend fun similar(id: Int) = get("/anime/$id/recommendations").list()
-    suspend fun genres() = get("/anime/genres").let { it.obj?.get("genres").arr }.mapNotNull { it.obj?.let { g -> Genre(g["value"].int, g["title"].str) } }
+    suspend fun search(q: String) = kept("/search", Ttl.SEARCH, listOf("q" to q.lowercase(), "limit" to "20")).list()
+    suspend fun similar(id: Int) = kept("/anime/$id/recommendations", Ttl.SIMILAR).list()
+    suspend fun genres() = kept("/anime/genres", Ttl.GENRES).let { it.obj?.get("genres").arr }.mapNotNull { it.obj?.let { g -> Genre(g["value"].int, g["title"].str) } }
 
-    suspend fun schedule(): List<Anime> = lock.withLock {
-        if (System.currentTimeMillis() - scheduleAt > 10 * 60_000) { scheduleData = get("/anime/schedule").list(); scheduleAt = System.currentTimeMillis() }
-        scheduleData
-    }
+    suspend fun schedule(): List<Anime> = kept("/anime/schedule", Ttl.SCHEDULE).list()
 
     suspend fun feed(): Feed = coroutineScope {
         val sched = async { runCatching { schedule() }.getOrDefault(emptyList()) }
-        val f = get("/feed").jsonObject
+        val f = kept("/feed", Ttl.FEED).jsonObject
         val fresh = f["new_videos"].arr.mapNotNull { it.obj }.distinctBy { it["anime_id"].int }.map {
             val ep = it["ep_title"].str; Tile(it.toAnime(), ep, "Серия $ep · ${dubName(it["dub_title"].str)} · ${ago(it["date"].long)}", ep)
         }
@@ -95,7 +114,7 @@ class Api(private val http: OkHttpClient, private val token: String, private val
         Feed(fresh + more, f["top_carousel"].obj?.get("items").arr.mapNotNull { it.obj?.toAnime() })
     }
 
-    suspend fun byIds(ids: List<Int>) = get("/anime", ids.map { "ids" to "$it" } + ("limit" to "${ids.size}")).list()
+    suspend fun byIds(ids: List<Int>) = kept("/anime", Ttl.LIST, ids.sorted().map { "ids" to "$it" } + ("limit" to "${ids.size}")).list()
 
     suspend fun login(mail: String, password: String, captcha: String?): String = call("POST", "/profile/login", body = buildJsonObject {
         put("login", mail); put("password", password); put("need_json", true); if (captcha != null) put("recaptcha_response", captcha)
@@ -111,12 +130,21 @@ class Api(private val http: OkHttpClient, private val token: String, private val
     }
     suspend fun watched(user: String, video: Long, op: WatchOp) { call("PUT", "/video/$video", user = user, body = buildJsonObject { put("time", op.time); put("duration", op.dur); put("date", op.date); putJsonArray("times") { op.times.forEach { add(it) } } }) }
 
-    fun cached(id: Int): Details? = synchronized(details) { details[id] }
+    fun cached(id: Int): Details? = synchronized(details) { details[id]?.second }
+    private fun remember(id: Int, at: Long, d: Details) = d.also { synchronized(details) { details[id] = at to it } }
+
+    /** Карточка, если она уже есть на устройстве. В сеть не ходит. */
+    suspend fun saved(id: Int): Details? = cached(id) ?: withContext(Dispatchers.IO) { cache?.read(key("/anime/$id", VIDEOS))?.let { e -> parse(e)?.let { remember(id, e.at, it.jsonObject.toDetails()) } } }
+
+    /** [fresh]: не верить сохранённому, если ему больше пяти минут. Нужно, когда ни одна ссылка не открылась. */
     suspend fun details(id: Int, fresh: Boolean = false): Details {
-        if (!fresh) cached(id)?.let { return it }
-        return get("/anime/$id", listOf("need_videos" to "true")).jsonObject.toDetails().also { synchronized(details) { details[id] = it } }
+        if (!fresh) synchronized(details) { details[id] }?.let { (at, d) -> if (Ttl.details(d.anime, at, System.currentTimeMillis())) return d }
+        val (at, e) = kept("/anime/$id", VIDEOS, fresh) { r, at, now -> r.obj?.toAnime()?.let { Ttl.details(it, at, now) } == true }
+        return remember(id, at, e.jsonObject.toDetails())
     }
 }
+
+private val VIDEOS = listOf("need_videos" to "true")
 
 fun ago(at: Long, now: Long = System.currentTimeMillis() / 1000): String {
     val m = (now - at) / 60

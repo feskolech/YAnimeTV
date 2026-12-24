@@ -121,6 +121,9 @@ fun HomeScreen(ui: Ui) {
 
 fun Modifier.onFocusIn(f: (Boolean) -> Unit): Modifier = onFocusChanged { f(it.hasFocus) }
 
+/** Кадр для красоты: с устройства сразу, а в сеть только если на карточке задержались и лимит запросов позволяет. */
+private suspend fun Ui.peek(id: Int): Details? = api.saved(id) ?: run { delay(900); if (api.quota?.low == true) null else runCatching { api.details(id) }.getOrNull() }
+
 /** Описание выбранного тайтла. Кадр для фона догружается, когда фокус задержался на карточке. */
 @Composable
 private fun Hero(ui: Ui, t: Tile?) {
@@ -129,7 +132,7 @@ private fun Hero(ui: Ui, t: Tile?) {
     LaunchedEffect(a.id, Tint.known[a.poster]) { delay(120); Tint.known[a.poster]?.let { Tint.color = it } }
     LaunchedEffect(a.id) {
         delay(160); ui.backdrop = a to ui.api.cached(a.id)?.cover
-        if (ui.api.cached(a.id) == null) { delay(320); runCatching { ui.api.details(a.id) }.getOrNull()?.cover?.let { ui.backdrop = a to it } }
+        if (ui.api.cached(a.id) == null) ui.peek(a.id)?.cover?.let { ui.backdrop = a to it }
     }
     // Прижато к ленте: свободное место остаётся сверху, а не между описанием и сериями
     Column(Modifier.padding(start = padStart()).width(440.dp).height(HERO - 12.dp), Arrangement.Bottom) {
@@ -172,7 +175,7 @@ private fun MangaCard(ui: Ui, row: String, i: Int, t: Tile, mod: Modifier, onFoc
     val l = LocalLook.current; val a = t.anime; val w = PANEL_W[(i + row.length) % PANEL_W.size]; val kind = when { i == 0 -> 0; i % 2 == 1 -> 1; else -> 2 }
     // Кадр крупнее и живее постера, но он есть только у загруженных тайтлов: подгружаем для выбранного
     var shot by remember(a.id) { mutableStateOf(ui.api.cached(a.id)?.let { it.shot(t.ep) ?: it.cover }) }; var on0 by remember { mutableStateOf(false) }
-    if (on0 && shot == null) LaunchedEffect(Unit) { delay(400); shot = runCatching { ui.api.details(a.id) }.getOrNull()?.let { it.shot(t.ep) ?: it.cover } }
+    if (on0 && shot == null) LaunchedEffect(Unit) { delay(160); shot = ui.peek(a.id)?.let { it.shot(t.ep) ?: it.cover } }
     Tap({ if (row == "cont") ui.play(a.id) else ui.open(a) }, mod.zIndex(if (on0) 1f else 0f).padding(vertical = 5.dp), "$row:$i", { quickMenu(ui, a) }, onFocus) { on ->
         on0 = on; val s by animateFloatAsState(if (on) 1.05f else 1f, tween(130), label = "pn")
         Box(Modifier.graphicsLayer { scaleX = s; scaleY = s }.width((w - 9).dp)) {
@@ -190,7 +193,7 @@ private fun KinoCard(ui: Ui, row: String, i: Int, t: Tile, mod: Modifier, open: 
         Box(Modifier.fillMaxSize().then(if (on) Modifier.border(2.dp, l.foc, RoundedCornerShape(9.dp)) else Modifier).padding(4.dp).clip(RoundedCornerShape(6.dp)).background(l.pan)) {
             Img(a.poster, Modifier.fillMaxSize(), top = true)
             var shot by remember(a.id) { mutableStateOf(ui.api.cached(a.id)?.shot(t.ep)) }
-            if (on) LaunchedEffect(a.id) { if (shot == null) { delay(420); shot = runCatching { ui.api.details(a.id) }.getOrNull()?.let { d -> d.shot(t.ep) ?: d.shots.getOrNull(1)?.second } } }
+            if (on) LaunchedEffect(a.id) { if (shot == null) { delay(160); shot = ui.peek(a.id)?.let { d -> d.shot(t.ep) ?: d.shots.getOrNull(1)?.second } } }
             shot?.let { if (on) Img(it, Modifier.fillMaxSize().graphicsLayer { alpha = open() }, a.poster) }
             if (on) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().graphicsLayer { alpha = open() }.drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE0000000)))) }.padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 9.dp)) { T(a.title, 12.sp, color = Color.White, w = FontWeight.SemiBold, lines = 2, line = 1.2f) }
             if (t.badge.isNotEmpty()) T(t.badge, 10.5.sp, Modifier.padding(5.dp).background(Color(0xCC000000), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp), Color.White, FontWeight.Bold, 1, line = 1.2f)

@@ -10,6 +10,7 @@ import coil3.request.crossfade
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import ru.feskolech.yanimetv.data.Api
+import ru.feskolech.yanimetv.data.Cache
 import ru.feskolech.yanimetv.data.Store
 import ru.feskolech.yanimetv.data.Streams
 import ru.feskolech.yanimetv.data.Sync
@@ -22,7 +23,7 @@ class App : Application(), SingletonImageLoader.Factory {
     /** Лента листается быстро: постеров нужно много сразу, а зависшее подключение не должно держать очередь. */
     private val images by lazy { http.newBuilder().connectTimeout(4, TimeUnit.SECONDS).dispatcher(Dispatcher().apply { maxRequests = 48; maxRequestsPerHost = 16 }).build() }
     val updates by lazy { Updates(http, BuildConfig.UPDATES) }
-    val api by lazy { Api(http, BuildConfig.YANI_TOKEN, BuildConfig.API_BASE) }
+    val api by lazy { Api(http, BuildConfig.YANI_TOKEN, BuildConfig.API_BASE, Cache(File(cacheDir, "api"))) }
     val streams by lazy { Streams(http) }
     val store by lazy { Store(File(filesDir, "user.json")) }
     val sync by lazy { Sync(api, store, File(filesDir, "account.json"), log = { android.util.Log.w("YAnimeTV", it) }) }

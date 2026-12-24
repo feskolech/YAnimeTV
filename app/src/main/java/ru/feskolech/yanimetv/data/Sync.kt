@@ -44,7 +44,7 @@ private const val DAY = 24 * 3600_000L
  * Очередь переживает перезапуск, токен лежит в том же файле, отдельно от остальных данных.
  */
 @OptIn(FlowPreview::class)
-class Sync(private val api: Api, private val store: Store, private val file: File, private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO), private val log: (String) -> Unit = {}) {
+class Sync(private val api: Api, private val store: Store, private val file: File, private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO), private val log: (String) -> Unit = {}, private val clock: () -> Long = System::currentTimeMillis) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
     private val flow = MutableStateFlow(runCatching { json.decodeFromString<SyncState>(file.readText()) }.getOrDefault(SyncState()))
     val state: StateFlow<SyncState> = flow
@@ -55,7 +55,8 @@ class Sync(private val api: Api, private val store: Store, private val file: Fil
 
     init {
         scope.launch { flow.drop(1).debounce(400).collect { write() } }
-        scope.launch { for (x in kicks) { delay(1000); if (flow.value.expired) continue; if (!guarded { push() } && !flow.value.expired) { delay(30_000); kicks.trySend(Unit) } } }
+        // Каждая неудача ждёт вдвое дольше: повторы тоже расходуют общий лимит
+        scope.launch { var wait = 30_000L; for (x in kicks) { delay(1000); if (flow.value.expired) continue; if (guarded { push() }) wait = 30_000L else if (!flow.value.expired) { delay(wait); wait = minOf(wait * 2, 30 * 60_000L); kicks.trySend(Unit) } } }
     }
 
     @Synchronized private fun write() { val t = File(file.path + ".tmp"); t.writeText(json.encodeToString(flow.value)); if (!t.renameTo(file)) { file.delete(); t.renameTo(file) } }
@@ -80,14 +81,16 @@ class Sync(private val api: Api, private val store: Store, private val file: Fil
 
     fun fav(id: Int, on: Boolean) { if (flow.value.account == null) return; flow.update { it.copy(favOps = it.favOps + (id to on)) }; kicks.trySend(Unit) }
 
-    fun watched(video: Long, sec: Int, dur: Int, seconds: Collection<Int>, at: Long = System.currentTimeMillis() / 1000) {
+    @Volatile private var sentAt = 0L
+    /** Позиция всегда ложится в очередь, а уходит, только если с прошлой отправки прошло [gap]: лимит запросов один на всех. */
+    fun watched(video: Long, sec: Int, dur: Int, seconds: Collection<Int>, gap: Long = 0, at: Long = clock() / 1000) {
         if (flow.value.account == null || video <= 0 || dur < 30 || sec < 30) return
         flow.update { s -> val old = s.watchOps[video]; s.copy(watchOps = s.watchOps + (video to WatchOp(sec.coerceIn(0, dur - 10), dur, (old?.times.orEmpty() + seconds).distinct().sorted(), at))) }
-        kicks.trySend(Unit)
+        if (clock() - sentAt >= gap) { sentAt = clock(); kicks.trySend(Unit) }
     }
 
     /** Приложение вышло на экран: подтянуть то, что смотрели на других устройствах. */
-    fun resume() { val s = flow.value; if (s.account != null && !s.expired && System.currentTimeMillis() - s.syncedAt > 2 * 60_000) scope.launch { sync() } }
+    fun resume() { val s = flow.value; if (s.account != null && !s.expired && System.currentTimeMillis() - s.syncedAt > 10 * 60_000) scope.launch { sync() } }
 
     suspend fun sync(): Boolean {
         if (flow.value.account == null) return false
