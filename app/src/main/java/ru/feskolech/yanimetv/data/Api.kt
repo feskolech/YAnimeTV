@@ -38,6 +38,8 @@ data class Filter(
 data class Genre(val id: Int, val title: String)
 data class Feed(val fresh: List<Tile>, val season: List<Anime>)
 
+class HttpError(val code: Int) : IOException("HTTP $code")
+
 class Api(private val http: OkHttpClient, private val token: String) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val details = object : LinkedHashMap<Int, Details>(16, .75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, Details>?) = size > 40 }
@@ -48,7 +50,7 @@ class Api(private val http: OkHttpClient, private val token: String) {
         val url = "https://api.yani.tv$path".toHttpUrl().newBuilder().apply { params.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val rq = Request.Builder().url(url).header("Lang", "ru").header("Accept", "application/json, image/webp").apply { if (token.isNotEmpty()) header("X-Application", token) }.build()
         http.newCall(rq).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            if (!r.isSuccessful) throw HttpError(r.code)
             json.parseToJsonElement(r.body!!.string()).jsonObject["response"] ?: throw IOException("Пустой ответ")
         }
     }
@@ -56,7 +58,7 @@ class Api(private val http: OkHttpClient, private val token: String) {
 
     suspend fun list(params: List<Pair<String, String>>, offset: Int, limit: Int = 30) = get("/anime", params + listOf("offset" to "$offset", "limit" to "$limit")).list()
     suspend fun catalog(f: Filter, offset: Int, limit: Int = 30) = list(f.params(), offset, limit)
-    suspend fun search(q: String) = get("/search", listOf("q" to q, "limit" to "40")).list()
+    suspend fun search(q: String) = get("/search", listOf("q" to q, "limit" to "20")).list()
     suspend fun similar(id: Int) = get("/anime/$id/recommendations").list()
     suspend fun genres() = get("/anime/genres").let { it.obj?.get("genres").arr }.mapNotNull { it.obj?.let { g -> Genre(g["value"].int, g["title"].str) } }
 

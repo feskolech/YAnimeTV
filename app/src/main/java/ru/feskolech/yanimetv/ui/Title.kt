@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -154,7 +155,7 @@ private fun RelatedCard(r: Related, i: Int, here: Boolean, mod: Modifier, onFocu
     val l = LocalLook.current; val shape = RoundedCornerShape(l.r)
     Tap(onClick, mod.padding(top = if (l.manga) 8.dp else 0.dp), "rel:${r.anime.id}", onFocus = onFocus) { on ->
         val fg = if (on) l.onFoc else l.fg
-        Row(Modifier.size(206.dp, 96.dp).background(if (on) l.foc else l.pan, shape).then(if (l.manga) Modifier.border(2.dp, l.ink) else Modifier).clip(shape)) {
+        Row(Modifier.size(206.dp, 96.dp).background(if (on) l.foc else if (l.manga) l.pan else lerp(l.deep(Tint.color), l.fg, .14f), shape).then(if (l.manga) Modifier.border(2.dp, l.ink) else Modifier).clip(shape)) {
             Img(r.anime.poster, Modifier.width(64.dp).fillMaxHeight())
             Column(Modifier.padding(start = if (l.manga) 14.dp else 10.dp, end = 8.dp, top = 9.dp)) { T(r.relation, 9.5.sp, color = if (on) fg else if (here || !l.manga) l.acc else l.mut, w = FontWeight.SemiBold, lines = 1); T(r.anime.title, 11.sp, color = fg, w = FontWeight.Bold, lines = 3, line = 1.2f); T(listOf(if (r.anime.year > 0) "${r.anime.year}" else "", r.anime.typeName).filter { it.isNotEmpty() }.joinToString(" · "), 9.5.sp, color = if (on) fg else l.mut) }
         }

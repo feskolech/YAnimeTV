@@ -59,7 +59,7 @@ val SPEEDS = listOf(.75f to "0,75×", 1f to "1×", 1.25f to "1,25×", 1.5f to "1
 
 @OptIn(UnstableApi::class)
 class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
-    val exo: ExoPlayer = ExoPlayer.Builder(ui.app).setMediaSourceFactory(DefaultMediaSourceFactory(DefaultHttpDataSource.Factory().setUserAgent(BROWSER_UA).setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(12000)))
+    val exo: ExoPlayer = ExoPlayer.Builder(ui.app).setMediaSourceFactory(DefaultMediaSourceFactory(DefaultHttpDataSource.Factory().setUserAgent(BROWSER_UA).setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(5000).setReadTimeoutMs(8000)))
         .setHandleAudioBecomingNoisy(true).setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true).build()
     private val set get() = ui.store.now.settings
     var d by mutableStateOf<Details?>(null); private set
@@ -80,21 +80,21 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     var countdown by mutableFloatStateOf(0f); private set
     var finished by mutableStateOf(false); private set
     private var want = set.quality; private var refused = HashSet<String>(); private var job: Job? = null; private var seekJob: Job? = null
-    private var tried = HashSet<Long>(); private var retries = 0; private var watched = 0L; private var savedAt = 0L
+    private var tried = HashSet<Long>(); private var retries = 0; private var watched = 0L; private var savedAt = 0L; private var good = 0L
 
     val next get() = d?.episodes?.let { it.getOrNull(it.indexOf(ep) + 1) }
     val prev get() = d?.episodes?.let { it.getOrNull(it.indexOf(ep) - 1) }
 
     init {
         exo.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(s: Int) { busy = s == Player.STATE_BUFFERING || s == Player.STATE_IDLE && error == null; if (s == Player.STATE_READY) { dur = exo.duration.coerceAtLeast(0); retries = 0 }; if (s == Player.STATE_ENDED) ended() }
+            override fun onPlaybackStateChanged(s: Int) { busy = s == Player.STATE_BUFFERING || s == Player.STATE_IDLE && error == null; if (s == Player.STATE_READY) dur = exo.duration.coerceAtLeast(0); if (s == Player.STATE_ENDED) ended() }
             override fun onPlayWhenReadyChanged(p: Boolean, r: Int) { playing = p }
             override fun onPlayerError(e: PlaybackException) = failed()
         })
         load(first, null)
         ui.scope.launch { var last = System.currentTimeMillis(); while (isActive && !released) { delay(250); val n = System.currentTimeMillis(); tick(n - last); last = n } }
     }
-    private var released = false
+    private var released = false; private var stalled = 0L; private var lastBuffered = 0L
 
     private fun load(want: String?, at: Long?) {
         job?.cancel(); error = null; busy = true; offer = null; refused.clear(); tried.clear(); retries = 0
@@ -110,7 +110,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     }
 
     /** Пробует выбранную озвучку, потом её же у другого источника, потом остальные. */
-    private suspend fun start(v: Video, at: Long) {
+    private suspend fun start(v: Video, at: Long, play: Boolean = true) {
         busy = true; error = null
         val all = d!!.videos.filter { it.ep == ep && it.supported() }
         val queue = (listOf(v) + all.filter { it.dub == v.dub } + voices).distinctBy { it.id }.filter { it.id !in tried }.take(5)
@@ -118,19 +118,22 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
             tried += x.id
             val s = runCatching { ui.app.streams.resolve(x) }.getOrNull() ?: continue
             if (x.dub != v.dub) ui.say("Озвучка ${v.dub} не открылась, включена ${x.dub}")
-            video = x; stream = s; run(s, s.pick(want), at); return
+            video = x; stream = s; run(s, s.pick(want), at, play); return
         }
         exo.stop(); busy = false; error = "Не получилось открыть видео. Попробуйте другую озвучку или повторите позже."
     }
 
-    private fun run(s: Stream, q: Int, at: Long) {
-        quality = q; pos = at
-        exo.setMediaItem(MediaItem.Builder().setUri(s.urls.getValue(q)).setMimeType(if (s.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.VIDEO_MP4).build(), at); exo.setPlaybackSpeed(speed); exo.prepare(); exo.playWhenReady = true
+    private fun run(s: Stream, q: Int, at: Long, play: Boolean = true) {
+        quality = q; pos = at; stalled = 0
+        exo.setMediaItem(MediaItem.Builder().setUri(s.urls.getValue(q)).setMimeType(if (s.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.VIDEO_MP4).build(), at); exo.setPlaybackSpeed(speed); exo.prepare(); exo.playWhenReady = play
     }
 
     private fun failed() {
-        val v = video ?: return; val at = pos; busy = true
-        job?.cancel(); job = ui.scope.launch { if (retries++ < 2) { delay(600L * retries); tried.remove(v.id) }; start(v, at) }
+        val v = video ?: return; val s = stream ?: return; val at = seekTo ?: pos; val play = exo.playWhenReady; busy = true; stalled = 0; retries++; good = 0
+        android.util.Log.w("YAnimeTV", "Обрыв ${v.player} ${v.dub}, попытка $retries")
+        job?.cancel()
+        // 1: тот же адрес, балансировщик выдаст другой сервер; 2: новая ссылка; дальше другой источник или озвучка
+        if (retries == 1) run(s, quality, at, play) else job = ui.scope.launch { if (retries == 2) tried.remove(v.id); start(v, at, play) }
     }
 
     fun retry() { tried.clear(); retries = 0; val v = video; if (d == null || v == null) load(ep.ifEmpty { null }, null) else ui.scope.launch { start(v, pos) } }
@@ -148,8 +151,11 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
 
     private fun tick(ms: Long) {
         if (error != null) return
+        // Сервер может принять соединение и замолчать: ExoPlayer тогда ждёт бесконечно
+        if (exo.playbackState == Player.STATE_BUFFERING && exo.bufferedPosition <= lastBuffered) { stalled += ms; if (stalled > 7000) { failed(); return } } else stalled = 0
+        lastBuffered = exo.bufferedPosition
         if (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_ENDED) { if (seekTo == null) pos = exo.currentPosition; dur = exo.duration.coerceAtLeast(0) }
-        if (exo.isPlaying) { watched += ms; savedAt += ms; if (savedAt > 10_000) save() }
+        if (exo.isPlaying) { watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save() }
         val v = video ?: return; if (dur <= 0 || seekTo != null) return
         val sec = (pos / 1000).toInt(); val op = v.opening; val end = endingOf(v, (dur / 1000).toInt())
         val inOp = op != null && sec in op.start until op.end - 2; val inEnd = sec >= end.start && next != null

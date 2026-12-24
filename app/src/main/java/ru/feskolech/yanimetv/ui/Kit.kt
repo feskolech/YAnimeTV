@@ -140,8 +140,10 @@ fun T(text: String, size: TextUnit = 12.sp, modifier: Modifier = Modifier, color
 /** Картинка с запасной: кадры серий есть не всегда, а AVIF открывают только новые версии Android. */
 @Composable
 fun Img(url: String?, modifier: Modifier = Modifier, fallback: String? = null, top: Boolean = false) {
-    var bad by remember(url) { mutableStateOf(url.isNullOrEmpty()) }
-    AsyncImage(if (bad) fallback else url, null, modifier, contentScale = ContentScale.Crop, alignment = if (top || bad) Alignment.TopCenter else Alignment.Center, onError = { if (!bad) bad = true })
+    var bad by remember(url) { mutableStateOf(url.isNullOrEmpty()) }; var ready by remember(url) { mutableStateOf(false) }
+    // Кадры иногда грузятся по нескольку секунд: до этого на их месте постер, а не пустая плашка
+    if (!bad && !ready && fallback != null && fallback != url) Box(modifier) { AsyncImage(fallback, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter); AsyncImage(url, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, onError = { bad = true }, onSuccess = { ready = true }) }
+    else AsyncImage(if (bad) fallback else url, null, modifier, contentScale = ContentScale.Crop, alignment = if (top || bad) Alignment.TopCenter else Alignment.Center, onError = { if (!bad) bad = true })
 }
 
 /** Самый живой цвет постера. Считается один раз на уменьшенной копии. */

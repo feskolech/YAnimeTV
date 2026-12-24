@@ -114,11 +114,14 @@ fun FavScreen(ui: Ui) {
     else PosterGrid(list, ui, header = { full("head") { Column(Modifier.padding(start = 4.dp)) { H1("Избранное"); T("${list.size} ${plural(list.size, "тайтл", "тайтла", "тайтлов")}" + if (on > 0) " · сейчас выходят: $on, они первые" else "", 11.5.sp, Modifier.padding(top = 4.dp), l.mut) } } })
 }
 
+/** Короче API не ищет. */
+private const val MIN_QUERY = 3
+
 private class SearchModel(val ui: Ui) {
     var q by mutableStateOf(""); var found by mutableStateOf<List<Anime>?>(null); var busy by mutableStateOf(false); var error by mutableStateOf(false); private var job: Job? = null
     val ideas = Load(ui.scope) { ui.api.list(listOf("sort" to "top", "status" to "ongoing"), 0, 18) }
-    fun type(s: String) { q = s; job?.cancel(); if (s.isBlank()) { found = null; busy = false; return }; busy = true; error = false
-        job = ui.scope.launch { delay(380); val r = runCatching { ui.api.search(s.trim()) }; if (q == s) { error = r.isFailure; found = r.getOrNull(); busy = false } } }
+    fun type(s: String) { q = s; job?.cancel(); if (s.trim().length < MIN_QUERY) { found = null; busy = false; error = false; return }; busy = true; error = false
+        job = ui.scope.launch { delay(380); val r = runCatching { try { ui.api.search(s.trim()) } catch (e: HttpError) { if (e.code == 400) emptyList() else throw e } }; if (q == s) { error = r.isFailure; found = r.getOrNull(); busy = false } } }
 }
 
 @Composable
@@ -135,9 +138,9 @@ fun SearchScreen(ui: Ui) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { Key("пробел", 90) { m.type(m.q + " ") }; Key("стереть", 90) { m.type(m.q.dropLast(1)) }; Key(if (lat) "АБВ" else "ABC", 48) { lat = !lat } }
             }
         }
-        val list = m.found ?: if (m.q.isBlank()) m.ideas.value.orEmpty() else emptyList()
+        val few = m.q.trim().length < MIN_QUERY; val list = if (few) m.ideas.value.orEmpty() else m.found.orEmpty()
         KeepInView(.12f) { LazyVerticalGrid(GridCells.Adaptive(98.dp), Modifier.weight(1f).fillMaxHeight().padding(start = 22.dp), contentPadding = PaddingValues(top = if (l.manga) 16.dp else 32.dp, end = 26.dp, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(if (l.manga) 12.dp else 6.dp)) {
-            full("sum") { if (m.error) Message(ERR) { m.type(m.q) } else T(if (m.q.isBlank()) "Сейчас популярно" else if (m.busy) "Ищем…" else if (list.isEmpty()) "Ничего не нашлось. Попробуйте короче или на другом языке" else "Нашлось: ${list.size}", 11.5.sp, Modifier.padding(start = 4.dp), l.mut) }
+            full("sum") { if (m.error) Message(ERR) { m.type(m.q) } else T(if (m.q.isBlank()) "Сейчас популярно" else if (few) "Введите хотя бы $MIN_QUERY буквы" else if (m.busy) "Ищем…" else if (list.isEmpty()) "Ничего не нашлось. Попробуйте короче или на другом языке" else "Нашлось: ${list.size}", 11.5.sp, Modifier.padding(start = 4.dp), l.mut) }
             itemsIndexed(list, key = { _, a -> a.id }) { _, a -> Cell(a, a.meta(), { ui.open(a) }, Modifier, "s:${a.id}", onLong = { quickMenu(ui, a) }) }
         } }
     }
