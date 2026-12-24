@@ -49,6 +49,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -99,7 +101,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private fun load(want: String?, at: Long?) {
         job?.cancel(); error = null; busy = true; offer = null; refused.clear(); tried.clear(); retries = 0
         job = ui.scope.launch {
-            val x = d ?: runCatching { ui.api.details(id) }.getOrElse { error = ERR; busy = false; return@launch }.also { d = it }
+            val x = d ?: runCatching { ui.api.details(id) }.getOrElse { ensureActive(); error = ERR; busy = false; return@launch }.also { d = it }
             val p = ui.store.now.progress[id]; val e = want?.takeIf { it in x.episodes } ?: p?.ep?.takeIf { it in x.episodes } ?: x.episodes.firstOrNull()
             if (e == null) { error = "Серий пока нет"; busy = false; return@launch }
             ep = e; pos = 0; dur = 0; voices = voices(x.videos, e)
@@ -116,7 +118,9 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         val queue = (listOf(v) + all.filter { it.dub == v.dub } + voices).distinctBy { it.id }.filter { it.id !in tried }.take(5)
         for (x in queue) {
             tried += x.id
-            val s = runCatching { ui.app.streams.resolve(x) }.getOrNull() ?: continue
+            val s = runCatching { ui.app.streams.resolve(x) }.getOrNull()
+            // Серию уже переключили: отменённая загрузка не должна показывать ошибку поверх новой
+            currentCoroutineContext().ensureActive(); if (s == null) continue
             if (x.dub != v.dub) ui.say("Озвучка ${v.dub} не открылась, включена ${x.dub}")
             video = x; stream = s; run(s, s.pick(want), at, play); return
         }
@@ -136,7 +140,7 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         if (retries == 1) run(s, quality, at, play) else job = ui.scope.launch { if (retries == 2) tried.remove(v.id); start(v, at, play) }
     }
 
-    fun retry() { tried.clear(); retries = 0; val v = video; if (d == null || v == null) load(ep.ifEmpty { null }, null) else ui.scope.launch { start(v, pos) } }
+    fun retry() { tried.clear(); retries = 0; val v = video; if (d == null || v == null) load(ep.ifEmpty { null }, null) else { job?.cancel(); job = ui.scope.launch { start(v, pos) } } }
     fun voice(v: Video) { ui.store.setDub(id, v.dub); if (v.dub == video?.dub && error == null) return; tried.clear(); retries = 0; val at = pos; job?.cancel(); job = ui.scope.launch { start(v, at) } }
     fun quality(q: Int) { want = q; val s = stream ?: return; if (q != quality) run(s, q, pos) }
     fun speed(x: Float) { speed = x; exo.setPlaybackSpeed(x) }

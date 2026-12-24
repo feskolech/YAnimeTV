@@ -133,7 +133,7 @@ const val CHUNK = 60
 private fun EpisodeNumbers(ui: Ui, d: Details) {
     val u by ui.store.data.collectAsState(); val p = u.progress[d.anime.id]; val parts = d.episodes.chunked(CHUNK); var part by remember { mutableIntStateOf((d.episodes.indexOf(p?.ep).coerceAtLeast(0)) / CHUNK) }
     Column(Modifier.padding(start = padStart(), end = 26.dp), Arrangement.spacedBy(9.dp)) {
-        if (parts.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) { parts.forEachIndexed { i, x -> Btn("${x.first()}–${x.last()}", { part = i }, sel = i == part, small = true, key = "part:$i") } }
+        if (parts.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) { parts.forEachIndexed { i, x -> Btn(if (x.size == 1) x[0] else "${x.first()}–${x.last()}", { part = i }, sel = i == part, small = true, key = "part:$i") } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { parts.getOrElse(part) { emptyList() }.forEach { ep -> Num(ep, p != null && ep in p.seen, p?.ep == ep && !p.hidden, p?.part ?: 0f, "ep:$ep") { ui.play(d.anime.id, ep) } } }
     }
 }
@@ -159,6 +159,6 @@ private fun RelatedCard(r: Related, i: Int, here: Boolean, mod: Modifier, onFocu
             Img(r.anime.poster, Modifier.width(64.dp).fillMaxHeight())
             Column(Modifier.padding(start = if (l.manga) 14.dp else 10.dp, end = 8.dp, top = 9.dp)) { T(r.relation, 9.5.sp, color = if (on) fg else if (here || !l.manga) l.acc else l.mut, w = FontWeight.SemiBold, lines = 1); T(r.anime.title, 11.sp, color = fg, w = FontWeight.Bold, lines = 3, line = 1.2f); T(listOf(if (r.anime.year > 0) "${r.anime.year}" else "", r.anime.typeName).filter { it.isNotEmpty() }.joinToString(" · "), 9.5.sp, color = if (on) fg else l.mut) }
         }
-        if (l.manga) Outlined("${i + 1}", 24.sp, if (l.theme == "night") Color(0xFFFFD21F) else l.bg, Modifier.offset(50.dp, (-8).dp))
+        if (l.manga) Outlined("${i + 1}", 24.sp, if (l.theme == "night") Color(0xFFFFD21F) else l.bg, Modifier.offset(5.dp, (-9).dp))
     }
 }
