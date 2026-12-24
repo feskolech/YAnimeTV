@@ -1,18 +1,31 @@
 package ru.feskolech.yanimetv.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.URLDecoder
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /** Ссылки по качествам (высота кадра → адрес). */
-data class Stream(val urls: Map<Int, String>, val hls: Boolean) {
+data class Stream(val urls: Map<Int, String>, val hls: Boolean, val backup: String? = null, val dash: Boolean = false, val referer: String? = null) {
+    /** Те же ссылки на запасном узле: подпись от узла не зависит. */
+    fun moved(): Stream? = backup?.let { h -> copy(urls = urls.mapValues { it.value.toHttpUrl().newBuilder().host(h).build().toString() }, backup = null) }
+
     /** Лучшее качество не выше желаемого; если такого нет, самое низкое из доступных. */
     fun pick(want: Int): Int = urls.keys.filter { it <= want }.maxOrNull() ?: urls.keys.min()
 }
@@ -20,16 +33,22 @@ data class Stream(val urls: Map<Int, String>, val hls: Boolean) {
 const val BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
 
 /** Плееры, из которых приложение умеет брать поток, в порядке предпочтения. */
-val PLAYERS = listOf("Kodik", "CVH")
+val PLAYERS = listOf("Kodik", "CVH", "Aksor")
+/** Источники, у которых бывает 1080p. */
+fun Video.isFullHd() = isCvh() || player.contains("Aksor", true)
+fun Video.isCvh() = player.contains("CVH", true)
 fun Video.supported() = PLAYERS.any { player.contains(it, true) }
 
 class Streams(private val http: OkHttpClient) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     @Volatile private var kodikPath: Pair<String, String>? = null
 
-    suspend fun resolve(v: Video): Stream = withContext(Dispatchers.IO) { if (v.player.contains("CVH", true)) cvh(v) else kodik(v) }
+    suspend fun resolve(v: Video): Stream = withContext(Dispatchers.IO) { when { v.isCvh() -> cvh(v); v.player.contains("Aksor", true) -> aksor(v); else -> kodik(v) } }
 
-    private fun call(b: Request.Builder): Pair<String, List<String>> = http.newCall(b.header("User-Agent", BROWSER_UA).build()).execute().use { r ->
+    /** Серверы CVH иногда принимают соединение и молчат: ждём недолго и пробуем ещё раз. */
+    private val quick = http.newBuilder().connectTimeout(2, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build()
+
+    private fun call(b: Request.Builder, client: OkHttpClient = http): Pair<String, List<String>> = client.newCall(b.header("User-Agent", BROWSER_UA).build()).execute().use { r ->
         if (!r.isSuccessful) throw IOException("Источник ответил ${r.code}")
         r.body!!.string() to r.headers("Set-Cookie").map { it.substringBefore(';') }
     }
@@ -47,21 +66,55 @@ class Streams(private val http: OkHttpClient) {
         return Stream(urls, hls = true)
     }
 
+    /**
+     * Живой адрес Kodik. Файл каждого качества лежит на одном-двух узлах, и они могут не отвечать: спрашиваем балансировщик несколько раз сразу
+     * и берём того, кто откликнулся. Если молчат все, при [other] подойдёт ближайшее качество, оно лежит на других узлах.
+     */
+    suspend fun live(s: Stream, q: Int, other: Boolean): Pair<Int, String>? = withContext(Dispatchers.IO) {
+        s.urls[q]?.let { race(it) }?.let { return@withContext q to it }
+        if (!other) null else coroutineScope { s.urls.filterKeys { it != q }.toList().sortedBy { abs(it.first - q) }.map { (k, u) -> k to async { race(u) } }.firstNotNullOfOrNull { (k, r) -> r.await()?.let { k to it } } }
+    }
+
+    internal suspend fun race(url: String): String? = coroutineScope {
+        val calls = List(3) { quick.newCall(Request.Builder().url(url).header("User-Agent", BROWSER_UA).build()) }; val done = Channel<String?>(calls.size)
+        calls.forEach { c -> launch { done.send(runCatching { c.execute().use { r -> r.request.url.toString().takeIf { r.isSuccessful } } }.getOrNull()) } }
+        var first: String? = null; for (i in calls.indices) { first = done.receive(); if (first != null) break }
+        calls.forEach { it.cancel() }; first
+    }
+
+    private fun aksor(v: Video): Stream {
+        val id = v.iframe.toHttpUrl().pathSegments.last { it.isNotEmpty() }
+        val q = json.parseToJsonElement(call(Request.Builder().url("https://player.aksor.tv/api/video/$id").header("Referer", "https://player.aksor.tv/"), quick).first).jsonObject["qualities"].obj.orEmpty()
+        val urls = parseAksor(q); if (urls.isEmpty()) throw IOException("Aksor не отдал ссылку")
+        return Stream(urls, hls = false, dash = urls.values.first().contains(".mpd"), referer = "https://player.aksor.tv/")
+    }
+
+    /** Referer здесь лишний: с ним видеоузел отвечает 400. */
+    private fun alive(url: String) = runCatching { quick.newCall(Request.Builder().url(url).header("User-Agent", BROWSER_UA).header("Range", "bytes=0-1").build()).execute().use { it.isSuccessful } }.getOrDefault(false)
+
     private fun cvh(v: Video): Stream {
         val u = v.iframe.toHttpUrl(); val id = u.queryParameter("anime_id") ?: throw IOException("CVH: нет номера тайтла")
         val api = "https://plapi.cdnvideohub.com/api/v1/player/sv"
-        fun get(p: String) = json.parseToJsonElement(call(Request.Builder().url(api + p).header("Referer", "https://ru.yummyani.me/").header("Origin", "https://ru.yummyani.me")).first).jsonObject
+        fun get(p: String) = Request.Builder().url(api + p).header("Referer", "https://ru.yummyani.me/").header("Origin", "https://ru.yummyani.me").let { rq -> json.parseToJsonElement((try { call(rq, quick) } catch (e: InterruptedIOException) { call(rq, quick) }).first).jsonObject }
         val list = get("/playlist?pub=745&id=$id&aggr=mali")["items"].arr.mapNotNull { it.obj }
         val studio = u.queryParameter("dubbing_code").orEmpty(); val ep = u.queryParameter("episode")?.toIntOrNull() ?: 1
-        val item = list.firstOrNull { it["episode"].int == ep && it["voiceStudio"].str.equals(studio, true) } ?: throw IOException("CVH: серии нет")
-        val s = get("/video/${item["vkId"].str}")["sources"].obj.orEmpty()
+        val item = pickCvh(list, ep, studio) ?: throw IOException("CVH: серии нет")
+        val s = get("/video/${item["vkId"].str}").let { r -> (r["sources"].obj ?: r).let { it + ("failoverHost" to (it["failoverHost"] ?: r["failoverHost"] ?: JsonNull)) } }
         val urls = CVH_KEYS.mapNotNull { (k, h) -> s[k].str.takeIf { it.startsWith("http") }?.let { h to it } }.toMap()
         if (urls.isEmpty()) throw IOException("CVH не отдал ссылку")
-        return Stream(urls, hls = false)
+        val main = Stream(urls, hls = false, backup = s["failoverHost"].str.takeIf { h -> h.isNotEmpty() && urls.values.none { it.toHttpUrl().host == h } })
+        return if (main.backup == null || alive(urls.values.first())) main else main.moved()!!
     }
 }
 
-private val CVH_KEYS = listOf("mpegQhdUrl" to 1440, "mpegFullHdUrl" to 1080, "mpegHighUrl" to 720, "mpegMediumUrl" to 480, "mpegLowUrl" to 360, "mpegLowestUrl" to 240)
+/** У фильмов номера серии в ответе нет. */
+internal fun pickCvh(items: List<JsonObject>, ep: Int, studio: String) = items.firstOrNull { (it["episode"].str.isEmpty() || it["episode"].int == ep) && it["voiceStudio"].str.equals(studio, true) }
+
+private val AKSOR_KEYS = listOf("q4k" to 2160, "q2k" to 1440, "q1080" to 1080, "q720" to 720, "q480" to 480, "q360" to 360)
+/** В папках озвучек встречаются пробелы, а серверу нужны закодированные. */
+internal fun parseAksor(q: Map<String, JsonElement>) = AKSOR_KEYS.mapNotNull { (k, h) -> q[k].str.takeIf { it.startsWith("http") }?.let { h to it.replace(" ", "%20") } }.toMap()
+
+private val CVH_KEYS = listOf("mpeg4kUrl" to 2160, "mpeg2kUrl" to 1440, "mpegQhdUrl" to 1440, "mpegFullHdUrl" to 1080, "mpegHighUrl" to 720, "mpegMediumUrl" to 480, "mpegLowUrl" to 360, "mpegLowestUrl" to 240)
 
 internal class KodikPage(val script: String, val form: Map<String, String>)
 

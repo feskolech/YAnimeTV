@@ -7,6 +7,9 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -52,8 +55,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.feskolech.yanimetv.data.*
 import java.util.Calendar
 
@@ -61,7 +67,8 @@ val SPEEDS = listOf(.75f to "0,75×", 1f to "1×", 1.25f to "1,25×", 1.5f to "1
 
 @OptIn(UnstableApi::class)
 class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
-    val exo: ExoPlayer = ExoPlayer.Builder(ui.app).setMediaSourceFactory(DefaultMediaSourceFactory(DefaultHttpDataSource.Factory().setUserAgent(BROWSER_UA).setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(5000).setReadTimeoutMs(8000)))
+    private val web = DefaultHttpDataSource.Factory().setUserAgent(BROWSER_UA).setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(2500).setReadTimeoutMs(8000)
+    val exo: ExoPlayer = ExoPlayer.Builder(ui.app).setMediaSourceFactory(DefaultMediaSourceFactory(web))
         .setHandleAudioBecomingNoisy(true).setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true).build()
     private val set get() = ui.store.now.settings
     var d by mutableStateOf<Details?>(null); private set
@@ -84,22 +91,33 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private var want = set.quality; private var refused = HashSet<String>(); private var job: Job? = null; private var seekJob: Job? = null
     private var tried = HashSet<Long>(); private var retries = 0; private var watched = 0L; private var savedAt = 0L; private var good = 0L
 
+    private var asked = 0L; private var picking: Job? = null
+    // Всё, чем пользуется загрузка, объявлено до init: она начинается прямо в нём
+    private val sources = HashMap<Long, Deferred<Stream?>>()
+    /** Найденные потоки серии: из них складывается список качеств. */
+    private val found = mutableStateMapOf<Long, Stream>()
+    /** Посмотренные секунды, которые ещё не ушли в аккаунт. Привязаны к видео, поэтому отправляем до его смены. */
+    private val seconds = HashSet<Int>()
+    private var released = false; private var stalled = 0L; private var lastBuffered = 0L
+
     val next get() = d?.episodes?.let { it.getOrNull(it.indexOf(ep) + 1) }
     val prev get() = d?.episodes?.let { it.getOrNull(it.indexOf(ep) - 1) }
 
     init {
+        if (ru.feskolech.yanimetv.BuildConfig.DEBUG) exo.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("YAnimeTV"))
         exo.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(s: Int) { busy = s == Player.STATE_BUFFERING || s == Player.STATE_IDLE && error == null; if (s == Player.STATE_READY) dur = exo.duration.coerceAtLeast(0); if (s == Player.STATE_ENDED) ended() }
+            override fun onPlaybackStateChanged(s: Int) { busy = s == Player.STATE_BUFFERING || s == Player.STATE_IDLE && error == null; if (s == Player.STATE_READY) { dur = exo.duration.coerceAtLeast(0); if (asked > 0) { android.util.Log.i("YAnimeTV", "Старт ${video?.player} ${quality}p за ${System.currentTimeMillis() - asked} мс"); asked = 0 } }; if (s == Player.STATE_ENDED) ended() }
             override fun onPlayWhenReadyChanged(p: Boolean, r: Int) { playing = p }
             override fun onPlayerError(e: PlaybackException) = failed()
         })
         load(first, null)
         ui.scope.launch { var last = System.currentTimeMillis(); while (isActive && !released) { delay(250); val n = System.currentTimeMillis(); tick(n - last); last = n } }
     }
-    private var released = false; private var stalled = 0L; private var lastBuffered = 0L
 
     private fun load(want: String?, at: Long?) {
-        job?.cancel(); error = null; busy = true; offer = null; refused.clear(); tried.clear(); retries = 0
+        asked = System.currentTimeMillis(); job?.cancel(); picking?.cancel(); picking = null; error = null; busy = true; offer = null; refused.clear(); tried.clear(); retries = 0; sources.clear(); found.clear()
+        // Старая серия не должна досчитывать время, пока ищется новая: оно попало бы в историю новой
+        exo.stop(); exo.clearMediaItems()
         job = ui.scope.launch {
             val x = d ?: runCatching { ui.api.details(id) }.getOrElse { ensureActive(); error = ERR; busy = false; return@launch }.also { d = it }
             val p = ui.store.now.progress[id]; val e = want?.takeIf { it in x.episodes } ?: p?.ep?.takeIf { it in x.episodes } ?: x.episodes.firstOrNull()
@@ -111,38 +129,60 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
         }
     }
 
+    private fun find(x: Video) = sources.getOrPut(x.id) { ui.scope.async { val t = System.currentTimeMillis(); runCatching { ui.app.streams.resolve(x) }.also { r -> android.util.Log.i("YAnimeTV", "${x.player} ${x.dub}: ${r.getOrNull()?.urls?.keys ?: r.exceptionOrNull()} за ${System.currentTimeMillis() - t} мс") }.getOrNull()?.also { if (sources.containsKey(x.id)) found[x.id] = it } } }
+    /** Качества выбранной озвучки у всех источников. */
+    val qualities get() = d?.videos.orEmpty().filter { it.ep == ep && it.dub == video?.dub }.flatMap { found[it.id]?.urls?.keys.orEmpty() }.distinct().sortedDescending()
+
     /** Пробует выбранную озвучку, потом её же у другого источника, потом остальные. */
     private suspend fun start(v: Video, at: Long, play: Boolean = true) {
         busy = true; error = null
         val all = d!!.videos.filter { it.ep == ep && it.supported() }
-        val queue = (listOf(v) + all.filter { it.dub == v.dub } + voices).distinctBy { it.id }.filter { it.id !in tried }.take(5)
+        // У Kodik максимум 720p, поэтому за 1080p сначала идём в CVH; ищем сразу в обоих, чтобы не терять время
+        val same = (listOf(v) + all.filter { it.dub == v.dub }).distinctBy { it.id }.sortedBy { it.isFullHd() != want > 720 }.filter { it.id !in tried }
+        same.take(3).forEach { find(it) }
+        val queue = (same + voices).distinctBy { it.id }.filter { it.id !in tried }.take(5)
         for (x in queue) {
             tried += x.id
-            val s = runCatching { ui.app.streams.resolve(x) }.getOrNull()
+            val s = if (x in same && x != same.last()) withTimeoutOrNull(4500) { find(x).await() } else find(x).await()
             // Серию уже переключили: отменённая загрузка не должна показывать ошибку поверх новой
             currentCoroutineContext().ensureActive(); if (s == null) continue
             if (x.dub != v.dub) ui.say("Озвучка ${v.dub} не открылась, включена ${x.dub}")
-            video = x; stream = s; run(s, s.pick(want), at, play); return
+            report(); video = x; stream = s; run(x, s, s.pick(want), at, play); return
         }
         exo.stop(); busy = false; error = "Не получилось открыть видео. Попробуйте другую озвучку или повторите позже."
     }
 
-    private fun run(s: Stream, q: Int, at: Long, play: Boolean = true) {
-        quality = q; pos = at; stalled = 0
-        exo.setMediaItem(MediaItem.Builder().setUri(s.urls.getValue(q)).setMimeType(if (s.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.VIDEO_MP4).build(), at); exo.setPlaybackSpeed(speed); exo.prepare(); exo.playWhenReady = play
+    /** [at] = null: смена качества на том же месте. Старое видео играет, пока не найдено новое, и остаётся, если новое не отвечает. */
+    private fun run(x: Video, s: Stream, q: Int, at: Long?, play: Boolean = true) {
+        stalled = 0; picking?.cancel()
+        if (at != null) { quality = q; pos = at; exo.playWhenReady = play } else if (s.hls) ui.say("Включаю ${q}p…")
+        picking = ui.scope.launch {
+            val hit = if (s.hls) ui.app.streams.live(s, q, other = at != null) else q to s.urls.getValue(q); ensureActive(); stalled = 0
+            if (hit == null) { if (at == null) { want = quality; ui.say("${q}p сейчас не отвечает, осталось ${quality}p") } else { retries = maxOf(retries, 2); failed() }; return@launch }
+            if (at == null) { report(); video = x; stream = s }
+            quality = hit.first
+            // Aksor без Referer отвечает 403, а CVH, наоборот, отказывает с ним
+            web.setDefaultRequestProperties(s.referer?.let { mapOf("Referer" to it) } ?: emptyMap())
+            exo.setMediaItem(MediaItem.Builder().setUri(hit.second).setMimeType(if (s.hls) MimeTypes.APPLICATION_M3U8 else if (s.dash) MimeTypes.APPLICATION_MPD else MimeTypes.VIDEO_MP4).build(), at ?: exo.currentPosition); exo.setPlaybackSpeed(speed); exo.prepare()
+        }
     }
 
     private fun failed() {
         val v = video ?: return; val s = stream ?: return; val at = seekTo ?: pos; val play = exo.playWhenReady; busy = true; stalled = 0; retries++; good = 0
         android.util.Log.w("YAnimeTV", "Обрыв ${v.player} ${v.dub}, попытка $retries")
         job?.cancel()
-        // 1: тот же адрес, балансировщик выдаст другой сервер; 2: новая ссылка; дальше другой источник или озвучка
-        if (retries == 1) run(s, quality, at, play) else job = ui.scope.launch { if (retries == 2) tried.remove(v.id); start(v, at, play) }
+        // 1: запасной узел или тот же адрес, балансировщик выдаст другой сервер; 2: новая ссылка; дальше другой источник или озвучка
+        if (retries == 1) { val m = s.moved() ?: s; stream = m; run(v, m, quality, at, play) } else job = ui.scope.launch { if (retries == 2) { tried.remove(v.id); sources.remove(v.id) }; start(v, at, play) }
     }
 
-    fun retry() { tried.clear(); retries = 0; val v = video; if (d == null || v == null) load(ep.ifEmpty { null }, null) else { job?.cancel(); job = ui.scope.launch { start(v, pos) } } }
+    fun retry() { tried.clear(); sources.clear(); retries = 0; val v = video; if (d == null || v == null) load(ep.ifEmpty { null }, null) else { job?.cancel(); job = ui.scope.launch { start(v, pos) } } }
     fun voice(v: Video) { ui.store.setDub(id, v.dub); if (v.dub == video?.dub && error == null) return; tried.clear(); retries = 0; val at = pos; job?.cancel(); job = ui.scope.launch { start(v, at) } }
-    fun quality(q: Int) { want = q; val s = stream ?: return; if (q != quality) run(s, q, pos) }
+    fun quality(q: Int) {
+        want = q; val s = stream ?: return; if (q == quality) return
+        video?.let { if (q in s.urls) { run(it, s, q, null); return } }
+        val x = d?.videos?.firstOrNull { it.ep == ep && it.dub == video?.dub && found[it.id]?.urls?.containsKey(q) == true } ?: return
+        run(x, found.getValue(x.id), q, null)
+    }
     fun speed(x: Float) { speed = x; exo.setPlaybackSpeed(x) }
     fun toggle() { exo.playWhenReady = !exo.playWhenReady; if (!exo.playWhenReady) save() }
     fun episode(e: String?) { if (e == null) return; save(); load(e, null) }
@@ -156,10 +196,10 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     private fun tick(ms: Long) {
         if (error != null) return
         // Сервер может принять соединение и замолчать: ExoPlayer тогда ждёт бесконечно
-        if (exo.playbackState == Player.STATE_BUFFERING && exo.bufferedPosition <= lastBuffered) { stalled += ms; if (stalled > 7000) { failed(); return } } else stalled = 0
+        if (picking?.isActive == true) stalled = 0 else if (exo.playbackState == Player.STATE_BUFFERING && exo.bufferedPosition <= lastBuffered) { stalled += ms; if (stalled > 7000) { failed(); return } } else stalled = 0
         lastBuffered = exo.bufferedPosition
         if (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_ENDED) { if (seekTo == null) pos = exo.currentPosition; dur = exo.duration.coerceAtLeast(0) }
-        if (exo.isPlaying) { watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save() }
+        if (exo.isPlaying) { seconds += (pos / 1000).toInt(); watched += ms; savedAt += ms; good += ms; if (good > 15_000) retries = 0; if (savedAt > 10_000) save() }
         val v = video ?: return; if (dur <= 0 || seekTo != null) return
         val sec = (pos / 1000).toInt(); val op = v.opening; val end = endingOf(v, (dur / 1000).toInt())
         val inOp = op != null && sec in op.start until op.end - 2; val inEnd = sec >= end.start && next != null
@@ -176,12 +216,14 @@ class PlayerVm(private val ui: Ui, private val id: Int, first: String?) {
     fun goNext() { val n = next ?: return; countdown = 0f; save(done = true); load(n, 0) }
     private fun ended() { val n = next; if (n != null && set.autonext) goNext() else { save(done = true); finished = true } }
 
+    private fun report(done: Boolean = false) { val v = video; if (v != null && dur > 0) ui.app.sync.watched(v.id, ((if (done) dur else pos) / 1000).toInt(), (dur / 1000).toInt(), seconds); seconds.clear() }
+
     fun save(done: Boolean = false) {
         val x = d ?: return; if (dur <= 0 || ep.isEmpty() || !done && pos < 5000) return
-        val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, x.episodes, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
+        report(done); val a = x.anime; ui.store.save(nextProgress(ui.store.now.progress[id], a, x.episodes, ep, if (done) dur else pos, dur, System.currentTimeMillis()), watched); watched = 0; savedAt = 0
     }
     fun pause() { exo.playWhenReady = false; save() }
-    fun release() { save(); released = true; job?.cancel(); seekJob?.cancel(); exo.release() }
+    fun release() { save(); released = true; job?.cancel(); picking?.cancel(); seekJob?.cancel(); exo.release() }
 }
 
 @OptIn(UnstableApi::class)
@@ -227,7 +269,7 @@ fun PlayerScreen(ui: Ui, id: Int, first: String?) {
         if (l.manga && !vm.playing && panel == null && !err && !vm.busy) Outlined("Пауза", 88.sp, if (l.theme == "night") Color.White else l.bg, Modifier.align(Alignment.Center).offset(y = (-40).dp).graphicsLayer { rotationZ = -7f })
         AnimatedVisibility(vm.seekTo != null && !visible, Modifier.align(Alignment.Center), fadeIn(), fadeOut()) { T(clock(vm.seekTo ?: vm.pos), 44.sp, color = Color.White, w = FontWeight.Bold, head = true) }
         AnimatedVisibility(visible, Modifier.fillMaxSize(), fadeIn(), fadeOut()) { Controls(ui, vm, panel, { p -> target = "panel:$panel"; panel = p }) }
-        if (offer != null && panel == null && !err) Row(Modifier.align(Alignment.BottomEnd).padding(end = 34.dp, bottom = if (visible) 136.dp else 40.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+        if (offer != null && panel == null && !err) Row(Modifier.align(Alignment.BottomEnd).padding(end = 34.dp, bottom = if (visible) 172.dp else 40.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
             if (offer == "op") Offer("Пропустить опенинг", 0f, "offer") { vm.skipOpening() }
             else { Column(Modifier.background(Color(0xCC000000), RoundedCornerShape(l.r)).padding(horizontal = 12.dp, vertical = 5.dp)) { T("Дальше", 10.sp, color = Color.White); T("Серия ${vm.next}", 13.sp, color = Color.White, w = FontWeight.Bold) }; Offer("Включить", vm.countdown, "offer") { vm.goNext() }; Offer("Досмотреть титры", 0f, "stay") { vm.stay() } }
         }
@@ -252,10 +294,16 @@ private fun Controls(ui: Ui, vm: PlayerVm, panel: String?, open: (String?) -> Un
             T(vm.error!!, 14.sp, color = if (l.manga) ink else Color.White); Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) { Btn("Повторить", { vm.retry() }, main = true, key = "retry"); if (vm.voices.size > 1) Btn("Другая озвучка", { open("dub") }, key = "panel:dub"); if (vm.next != null) Btn("Следующая серия", { vm.episode(vm.next) }, key = "enext") }
         }
         if (vm.error == null) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = if (l.manga) 26.dp else 36.dp, end = if (l.manga) 26.dp else 36.dp, bottom = 22.dp).graphicsLayer { alpha = if (panel == "eps" && !l.manga) 0f else 1f }) {
+            // Крайних кнопок нет, если нет самой серии: нажимать туда нечего
+            Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (l.manga) 10.dp else 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                val side = !movie && (vm.prev != null || vm.next != null)
+                if (vm.prev != null && !movie) Ctl(Ic.Prev, "", "prev", big = true) { vm.episode(vm.prev) } else if (side) Spacer(Modifier.width(BIG))
+                Ctl(if (vm.playing) Ic.Pause else Ic.Play, "", "pp", big = true) { vm.toggle() }
+                if (vm.next != null && !movie) Ctl(Ic.Next, "", "next", big = true) { vm.episode(vm.next) } else if (side) Spacer(Modifier.width(BIG))
+            }
             Timeline(vm); Spacer(Modifier.height(9.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Ctl(if (vm.playing) Ic.Pause else Ic.Play, "", "pp") { vm.toggle() }
-                if (!movie) { Ctl(Ic.Prev, "", "prev") { if (vm.prev != null) vm.episode(vm.prev) else ui.say("Это первая серия") }; Ctl(Ic.Next, "", "next") { if (vm.next != null) vm.episode(vm.next) else ui.say("Это последняя вышедшая серия") } }
+            val page = LocalPage.current
+            Row(Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Down) page.focus(if (movie) "panel:dub" else "panel:eps") } }.focusGroup(), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
                 val items = listOfNotNull(if (movie) null else Triple("eps", Ic.List, "Серии"), Triple("dub", Ic.Mic, cut(vm.video?.dub ?: "Озвучка", 18)), Triple("q", Ic.Hd, if (vm.quality > 0) "${vm.quality}p" else "Качество"), Triple("sp", Ic.Speed, SPEEDS.firstOrNull { it.first == vm.speed }?.second ?: "${vm.speed}×"))
                 items.forEach { (k, i, t) -> Box { Ctl(i, t, "panel:$k") { open(k) }; if (l.manga && panel == k) Box(Modifier.above()) { Bubble(vm, k) { open(null) } } } }
             }
@@ -266,14 +314,16 @@ private fun Controls(ui: Ui, vm: PlayerVm, panel: String?, open: (String?) -> Un
 
 private val NAMES = mapOf("eps" to "Какая серия?", "dub" to "Озвучка", "q" to "Качество", "sp" to "Скорость")
 
+private val BIG = 58.dp
+
 /** Кладёт окно над своей кнопкой, не раздвигая ряд. */
 private fun Modifier.above() = layout { m, c -> val p = m.measure(androidx.compose.ui.unit.Constraints()); layout(0, 0) { p.place(0, -p.height - 12.dp.roundToPx()) } }
 
 @Composable
-private fun Ctl(i: Ic, t: String, key: String, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
+private fun Ctl(i: Ic, t: String, key: String, big: Boolean = false, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
     Tap(onClick, key = key) { on ->
-        val fg = if (l.manga) (if (on) Color.White else ink) else if (on) Color(0xFF111111) else Color.White; val round = RoundedCornerShape(if (l.manga) 0.dp else 20.dp)
-        Row(Modifier.offset(y = if (l.manga && on) (-3).dp else 0.dp).height(36.dp).background(if (l.manga) (if (on) l.acc else Color.White) else if (on) Color.White else Color.White.copy(if (key == "pp") .2f else 0f), round).then(if (l.manga) Modifier.border(2.5.dp, ink) else Modifier).padding(horizontal = if (t.isEmpty()) 12.dp else 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Icon(i, fg, 15.dp); if (t.isNotEmpty()) T(t, 11.5.sp, color = fg, w = FontWeight.SemiBold, lines = 1) }
+        val fg = if (l.manga) (if (on) Color.White else ink) else if (on) Color(0xFF111111) else Color.White; val round = RoundedCornerShape(if (l.manga) 0.dp else 21.dp)
+        Row(Modifier.offset(y = if (l.manga && on) (-3).dp else 0.dp).then(if (big) Modifier.size(BIG, 42.dp) else Modifier.height(36.dp)).background(if (l.manga) (if (on) l.acc else Color.White) else if (on) Color.White else Color.White.copy(if (big) .16f else 0f), round).then(if (l.manga) Modifier.border(2.5.dp, ink) else Modifier).padding(horizontal = if (t.isEmpty()) 0.dp else 13.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { Icon(i, fg, if (big) 19.dp else 15.dp); if (t.isNotEmpty()) T(t, 11.5.sp, color = fg, w = FontWeight.SemiBold, lines = 1) }
     }
 }
 
@@ -303,7 +353,7 @@ private fun Options(vm: PlayerVm, k: String, max: Int, close: () -> Unit) {
     val total = vm.d?.episodes?.size ?: 0
     val list = when (k) {
         "dub" -> vm.voices.map { v -> val n = vm.d!!.videos.filter { it.dub == v.dub && it.supported() }.distinctBy { it.ep }.size; O(v.dub, v.kind.label + if (total > 1) " · $n из $total" else "", v.dub == vm.video?.dub) { vm.voice(v) } }
-        "q" -> vm.stream?.urls?.keys?.sortedDescending().orEmpty().map { q -> O("${q}p", when { q >= 1080 -> "Для большого экрана"; q >= 720 -> "Если 1080p подтормаживает"; q >= 480 -> "Медленный интернет"; else -> "Экономия трафика" }, q == vm.quality) { vm.quality(q) } }
+        "q" -> vm.qualities.map { q -> O("${q}p", when { q > 1440 -> "4K, нужен быстрый интернет"; q > 1080 -> "2K"; q >= 1080 -> "Для большого экрана"; q >= 720 -> "Если 1080p подтормаживает"; q >= 480 -> "Медленный интернет"; else -> "Экономия трафика" }, q == vm.quality) { vm.quality(q) } }
         else -> SPEEDS.map { (s, n) -> O(n, if (s == 1f) "Обычная" else "Серия за ${(vm.dur / s / 60000).toInt()} мин", s == vm.speed) { vm.speed(s) } }
     }
     val st = rememberLazyListState((list.indexOfFirst { it.sel } - 2).coerceAtLeast(0))
@@ -315,21 +365,21 @@ private fun Options(vm: PlayerVm, k: String, max: Int, close: () -> Unit) {
     } }
 }
 
-@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Bubble(vm: PlayerVm, k: String, close: () -> Unit) {
     val ink = Color(0xFF121014); val shape = RoundedCornerShape(15.dp)
     Column(Modifier.width(290.dp).background(Color.White, shape).border(2.5.dp, ink, shape).padding(13.dp).trap()) {
         T(if (k == "dub") "Кто говорит?" else NAMES.getValue(k), 15.sp, color = ink, head = true); Spacer(Modifier.height(8.dp))
         if (k != "eps") Options(vm, k, 270, close)
-        else KeepInView(.2f) { Column(Modifier.heightIn(max = 270.dp).verticalScroll(rememberScrollState()).padding(4.dp)) { FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { val e = vm.d?.episodes.orEmpty(); val i = e.indexOf(vm.ep)
-            // Длинные сериалы: в пузыре соседние серии, весь список есть в карточке
-            e.subList(maxOf(0, i - 30), minOf(e.size, i + 50)).forEach { x -> BubbleNum(x, x == vm.ep) { vm.episode(x); close() } } } } }
+        else { val e = vm.d?.episodes.orEmpty(); val rows = remember(e) { e.chunked(6) }; val st = rememberLazyListState((e.indexOf(vm.ep) / 6 - 2).coerceAtLeast(0))
+            KeepInView(.2f) { LazyColumn(Modifier.heightIn(max = 270.dp), st, contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { itemsIndexed(rows) { _, r ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { r.forEach { x -> BubbleNum(x, x == vm.ep, Modifier.weight(1f)) { vm.episode(x); close() } }; if (rows.size > 1) repeat(6 - r.size) { Spacer(Modifier.weight(1f)) } }
+            } } } }
     }
 }
 @Composable
-private fun BubbleNum(ep: String, cur: Boolean, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
-    Tap(onClick, key = if (cur) "sel" else "e:$ep") { on -> Box(Modifier.graphicsLayer { if (on) { scaleX = 1.12f; scaleY = 1.12f } }.widthIn(min = 38.dp).height(38.dp).background(if (on) l.acc else if (cur) ink else Color.White).border(2.dp, ink).padding(horizontal = 5.dp), Alignment.Center) { T(ep, 13.sp, color = if (on || cur) Color.White else ink, head = true) } }
+private fun BubbleNum(ep: String, cur: Boolean, modifier: Modifier, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
+    Tap(onClick, modifier, if (cur) "sel" else "e:$ep") { on -> Box(Modifier.graphicsLayer { if (on) { scaleX = 1.12f; scaleY = 1.12f } }.fillMaxWidth().height(38.dp).background(if (on) l.acc else if (cur) ink else Color.White).border(2.dp, ink).padding(horizontal = 2.dp), Alignment.Center) { T(ep, if (ep.length > 3) 11.sp else 13.sp, color = if (on || cur) Color.White else ink, head = true) } }
 }
 
 @Composable

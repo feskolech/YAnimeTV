@@ -15,6 +15,7 @@ class MainActivity : ComponentActivity() {
         ui = Ui(App.of(this))
         setContent { Root(ui) { finish() } }
     }
-    override fun onStop() { super.onStop(); ui.app.store.flush() }
+    override fun onStart() { super.onStart(); ui.app.sync.resume(); ui.update.auto() }
+    override fun onStop() { super.onStop(); ui.app.store.flush(); ui.app.sync.flush() }
     override fun onDestroy() { ui.close(); super.onDestroy() }
 }

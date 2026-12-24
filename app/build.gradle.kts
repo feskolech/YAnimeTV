@@ -22,9 +22,11 @@ android {
         applicationId = "ru.feskolech.yanimetv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         buildConfigField("String", "YANI_TOKEN", "\"$publicToken\"")
+        buildConfigField("String", "API_BASE", "\"https://api.yani.tv\"")
+        buildConfigField("String", "UPDATES", "\"https://api.github.com/repos/feskolech/YAnimeTV/releases/latest\"")
     }
     signingConfigs {
         if (signing != null) create("release") {
@@ -35,6 +37,8 @@ android {
         }
     }
     buildTypes {
+        // Проверка входа без настоящего аккаунта: -PapiBase=http://10.0.2.2:8098
+        debug { (findProperty("apiBase") as String?)?.let { buildConfigField("String", "API_BASE", "\"$it\"") }; (findProperty("updates") as String?)?.let { buildConfigField("String", "UPDATES", "\"$it\"") } }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -68,6 +72,8 @@ dependencies {
     implementation(libs.coil.network.okhttp)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.ui)
     testImplementation(libs.junit)
+    testImplementation(libs.okhttp.mockwebserver) { exclude(group = "org.jetbrains.kotlin") }
 }

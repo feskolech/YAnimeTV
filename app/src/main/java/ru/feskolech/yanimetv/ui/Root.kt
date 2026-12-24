@@ -1,5 +1,6 @@
 package ru.feskolech.yanimetv.ui
 
+import android.text.format.DateFormat
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -28,6 +29,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
@@ -45,17 +47,19 @@ import ru.feskolech.yanimetv.App
 import ru.feskolech.yanimetv.data.Anime
 import ru.feskolech.yanimetv.data.cut
 import ru.feskolech.yanimetv.data.meta
+import java.util.Date
 
 sealed interface Screen {
     data class Tab(val name: String) : Screen
     data class Title(val id: Int) : Screen
     data class Play(val id: Int, val ep: String?) : Screen
+    data object Login : Screen
 }
 
 class Entry(val screen: Screen, val id: Int) {
     /** Фокус ещё не попадал в содержимое: пока экран грузится, меню его не удерживает. */
     var fresh = true
-    val page = Page().apply { if (screen is Screen.Title) pending = "main"; if (screen == Screen.Tab("home")) pending = "new:0" } }
+    val page = Page().apply { if (screen is Screen.Title) pending = "main"; if (screen == Screen.Tab("home")) pending = "new:0"; if (screen == Screen.Tab("profile")) pending = "login"; if (screen == Screen.Login) pending = "mail"; if (screen == Screen.Tab("search")) pending = "key:й" } }
 
 val TABS = listOf("home" to ("Главная" to Ic.Home), "search" to ("Поиск" to Ic.Search), "catalog" to ("Каталог" to Ic.Catalog), "fav" to ("Избранное" to Ic.Heart),
     "schedule" to ("Расписание" to Ic.Cal), "soon" to ("Анонсы" to Ic.Spark), "profile" to ("Профиль" to Ic.User), "settings" to ("Настройки" to Ic.Gear))
@@ -72,16 +76,26 @@ class Ui(val app: App) {
     var toast by mutableStateOf<String?>(null); private set
     var backdrop by mutableStateOf<Pair<Anime, String?>?>(null)
     private var toastJob: Job? = null
+    /** Стиль, на который идёт переход. Пока он идёт, пульт молчит. */
+    var swap by mutableStateOf<String?>(null)
+    var film by mutableStateOf<Film?>(null)
+    fun restyle(to: String) { if (swap != null || store.data.value.settings.style == to) return; if (to == "kino") film = Film(this); swap = to }
+    /** Постеры для плёнки готовим, пока открыты настройки: к нажатию они уже в кэше. */
+    suspend fun warm(ctx: android.content.Context) { Film(this).load(ctx) }
+    val update by lazy { UpdateModel(this) }
+    /** Окно закрывается: ему пора отпустить фокус. */
+    var closing = false; private set
 
     val tab get() = (stack.first().screen as Screen.Tab).name
-    fun tab(name: String) { close0(); stack.clear(); stack.add(Entry(Screen.Tab(name), seq++)) }
+    fun tab(name: String) { close0(); stack.clear(); stack.add(Entry(Screen.Tab(name), seq++).also { if (name == "settings") it.page.pending = "style:${store.now.settings.style}" }) }
     private fun push(s: Screen) { close0(); stack.add(Entry(s, seq++)) }
     fun open(a: Anime) = push(Screen.Title(a.id))
     fun open(id: Int) = push(Screen.Title(id))
     fun play(id: Int, ep: String? = null) = push(Screen.Play(id, ep))
     private fun close0() { overlay = null }
     fun show(pending: String? = null, c: @Composable BoxScope.() -> Unit) { overlayPage = Page().apply { this.pending = pending }; overlay = c }
-    fun hide() { if (overlay != null) { overlay = null; stack.last().page.let { it.pending = it.last } } }
+    /** Фокус возвращаем до того, как окно исчезнет: иначе система на мгновение отдаёт его меню. */
+    fun hide() { if (overlay == null) return; val p = stack.last().page; closing = true; p.last?.let { p.focus(it) }; overlay = null; closing = false; p.pending = p.last }
     /** false — выходить больше некуда. */
     fun back(): Boolean {
         if (overlay != null) { hide(); return true }
@@ -90,7 +104,8 @@ class Ui(val app: App) {
         return false
     }
     fun say(s: String) { toast = s; toastJob?.cancel(); toastJob = scope.launch { delay(2400); toast = null } }
-    fun fav(a: Anime) = say(if (store.toggleFav(a)) "Добавлено в избранное" else "Убрано из избранного")
+    fun fav(a: Anime) { val on = store.toggleFav(a); app.sync.fav(a.id, on); say(if (on) "Добавлено в избранное" else "Убрано из избранного") }
+    fun login() = push(Screen.Login)
     fun remind(a: Anime) = say(if (store.toggleRemind(a)) "Тайтл в списке ожидания" else "Убрано из ожидания")
     fun close() = scope.cancel()
 }
@@ -133,7 +148,7 @@ fun Root(ui: Ui, exit: () -> Unit) {
         var has by remember { mutableStateOf(false) }; var inside by remember { mutableStateOf(false) }; var overHas by remember { mutableStateOf(false) }
         val navPage = remember { Page() }; val holder = rememberSaveableStateHolder()
         var exitAt by remember { mutableLongStateOf(0L) }
-        BackHandler { if (!ui.back()) { val n = System.currentTimeMillis(); if (n - exitAt < 2500) exit() else { exitAt = n; ui.say("Нажмите «Назад» ещё раз, чтобы выйти") } } }
+        BackHandler { if (ui.swap == null && !ui.back()) { val n = System.currentTimeMillis(); if (n - exitAt < 2500) exit() else { exitAt = n; ui.say("Нажмите «Назад» ещё раз, чтобы выйти") } } }
         // Без фокуса пульт мёртвый: если он потерялся (экран сменился, элемент исчез), возвращаем его
         LaunchedEffect(entry.id, ui.overlay != null) {
             var waited = 0
@@ -146,7 +161,11 @@ fun Root(ui: Ui, exit: () -> Unit) {
             }
         }
         fun toContent() { if (entry.page.last?.let { entry.page.focus(it) } != true) runCatching { content.requestFocus() } }
-        Box(Modifier.fillMaxSize().onFocusChanged { has = it.hasFocus }.onPreviewKeyEvent { if (has) entry.fresh = false; false }) {
+        // Пока фокус переходит с окна или прошлого экрана, меню его не ловит
+        var nav by remember { mutableStateOf(false) }; val busy = entry.page.pending != null || ui.overlay != null; val locked = remember { mutableStateOf(false) }; locked.value = busy && !nav && !inside
+        Box(Modifier.fillMaxSize().onFocusChanged { has = it.hasFocus }.onPreviewKeyEvent { if (has) entry.fresh = false; ui.swap != null }) {
+            FilmStrip(ui)
+            Box(Modifier.fillMaxSize().onFilm(ui)) {
             if (!playing) Background(ui, look, entry.screen)
             key(entry.id) {
                 holder.SaveableStateProvider(entry.id) {
@@ -161,21 +180,25 @@ fun Root(ui: Ui, exit: () -> Unit) {
                                 }
                                 is Screen.Title -> TitleScreen(ui, sc.id)
                                 is Screen.Play -> PlayerScreen(ui, sc.id, sc.ep)
+                                Screen.Login -> LoginScreen(ui)
                             }
                         }
                     }
                 }
             }
-            if (!playing) CompositionLocalProvider(LocalPage provides navPage) { if (look.manga) TopNav(ui, navPage, ::toContent) else SideNav(ui, navPage, ::toContent) }
+            if (!playing) Box(Modifier.onFocusChanged { nav = it.hasFocus }) { CompositionLocalProvider(LocalPage provides navPage) { val open = { !locked.value }; if (look.manga) TopNav(ui, navPage, open, ::toContent) else SideNav(ui, navPage, open, ::toContent) } }
+            if (!playing && s.clock != "off") Clock(s.clock == "box", Modifier.align(Alignment.TopEnd))
             ui.overlay?.let { c ->
                 CompositionLocalProvider(LocalPage provides ui.overlayPage) {
-                    Box(Modifier.fillMaxSize().background(if (look.manga) look.bg.copy(.88f) else Color.Black.copy(.7f)).onFocusChanged { overHas = it.hasFocus }.focusRequester(over).trap()) { c() }
+                    Box(Modifier.fillMaxSize().background(if (look.manga) look.bg.copy(.88f) else Color.Black.copy(.7f)).onFocusChanged { overHas = it.hasFocus }.focusRequester(over).trap { ui.closing }) { c() }
                 }
             }
             AnimatedVisibility(ui.toast != null, Modifier.align(if (playing) Alignment.TopCenter else Alignment.BottomCenter).padding(vertical = 40.dp), fadeIn(), fadeOut()) {
                 var last by remember { mutableStateOf("") }; ui.toast?.let { last = it }
                 T(last, 12.5.sp, Modifier.background(if (look.manga) Color(0xFF121014) else Color.White, RoundedCornerShape(look.r)).padding(horizontal = 18.dp, vertical = 10.dp), if (look.manga) Color.White else Color(0xFF111111), FontWeight.SemiBold, 1)
             }
+            }
+            StyleSwap(ui)
         }
     }
 }
@@ -212,12 +235,12 @@ private fun Modifier.leave(code: Int, out: () -> Unit) = onPreviewKeyEvent { e -
 private fun Modifier.navEnter(ui: Ui, p: Page) = focusProperties { onEnter = { if (requestedFocusDirection != FocusDirection.Enter) p.focus("nav:${ui.tab}") } }.focusGroup()
 
 @Composable
-private fun SideNav(ui: Ui, p: Page, out: () -> Unit) {
+private fun SideNav(ui: Ui, p: Page, open: () -> Boolean, out: () -> Unit) {
     val l = LocalLook.current; val deep = l.deep(Tint.color)
     Column(Modifier.fillMaxHeight().width(if (l.icons) 52.dp else 66.dp).drawBehind { drawRect(Brush.horizontalGradient(0f to deep, .7f to deep, 1f to deep.copy(0f))) }.leave(KeyEvent.KEYCODE_DPAD_RIGHT, out).navEnter(ui, p), Arrangement.Center, Alignment.CenterHorizontally) {
         TABS.forEach { (k, v) ->
             val sel = ui.tab == k
-            Tap({ ui.tab(k) }, Modifier.padding(vertical = 1.dp), "nav:$k", align = Alignment.Center) { on ->
+            Tap({ ui.tab(k) }, Modifier.focusProperties { canFocus = open() }.padding(vertical = 1.dp), "nav:$k", align = Alignment.Center) { on ->
                 Column(Modifier.size(if (l.icons) 40.dp else 58.dp, if (l.icons) 40.dp else 44.dp).background(if (on) l.foc else Color.Transparent, RoundedCornerShape(7.dp)), Arrangement.Center, Alignment.CenterHorizontally) {
                     Icon(v.second, if (on) l.onFoc else if (sel) l.acc else l.mut, 15.dp)
                     if (!l.icons) T(v.first, 8.5.sp, Modifier.padding(top = 3.dp), if (on) l.onFoc else if (sel) l.fg else l.mut, FontWeight.SemiBold, 1, line = 1.15f)
@@ -228,13 +251,13 @@ private fun SideNav(ui: Ui, p: Page, out: () -> Unit) {
 }
 
 @Composable
-private fun TopNav(ui: Ui, p: Page, out: () -> Unit) {
+private fun TopNav(ui: Ui, p: Page, open: () -> Boolean, out: () -> Unit) {
     val l = LocalLook.current; val ink = Color(0xFF121014); val compact = l.icons || LocalDensity.current.density * 960 > LocalWindowInfo.current.containerSize.width * 1.2f
     Row(Modifier.fillMaxWidth().height(50.dp).background(if (l.theme == "night") Color.Black else ink).padding(horizontal = 24.dp).leave(KeyEvent.KEYCODE_DPAD_DOWN, out).navEnter(ui, p), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
         T("YA!", 20.sp, Modifier.padding(end = 14.dp).graphicsLayer { rotationZ = -6f }, if (l.theme == "night") l.acc else l.bg, head = true)
         TABS.forEach { (k, v) ->
             val sel = ui.tab == k
-            Tap({ ui.tab(k) }, key = "nav:$k") { on ->
+            Tap({ ui.tab(k) }, Modifier.focusProperties { canFocus = open() }, "nav:$k") { on ->
                 Row(Modifier.graphicsLayer { if (on) { rotationZ = -2f; scaleX = 1.05f; scaleY = 1.05f } }.background(if (on) l.acc else if (sel) Color.White else Color.Transparent).height(32.dp).padding(horizontal = 9.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                     val c = if (on) Color.White else if (sel) ink else Color.White
                     Icon(v.second, c, 13.dp); if (!compact || on || sel) T(v.first, 11.sp, color = c, w = FontWeight.SemiBold, lines = 1)
@@ -242,6 +265,16 @@ private fun TopNav(ui: Ui, p: Page, out: () -> Unit) {
             }
         }
     }
+}
+
+/** Время в правом верхнем углу; формат берём из настроек устройства. */
+@Composable
+private fun Clock(box: Boolean, modifier: Modifier) {
+    val l = LocalLook.current; val ctx = LocalContext.current; var now by remember { mutableStateOf(DateFormat.getTimeFormat(ctx).format(Date())) }
+    LaunchedEffect(Unit) { while (true) { delay(60_000 - System.currentTimeMillis() % 60_000 + 50); now = DateFormat.getTimeFormat(ctx).format(Date()) } }
+    val m = modifier.padding(top = if (l.manga) 15.dp else 5.dp, end = if (l.manga) 26.dp else 22.dp)
+    if (box) T(now, 12.sp, m.background(if (l.manga) Color.White else l.sheet, RoundedCornerShape(if (l.manga) 0.dp else 6.dp)).padding(horizontal = 9.dp, vertical = 3.dp), if (l.manga) Color(0xFF121014) else l.fg, FontWeight.Bold, 1, line = 1.2f)
+    else T(now, 12.sp, m.padding(horizontal = 9.dp, vertical = 3.dp), if (l.manga) Color.White else l.fg, FontWeight.Bold, 1, line = 1.2f)
 }
 
 /** Отступы содержимого: в «Кинозале» меню слева, в «Манге» сверху. */

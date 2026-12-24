@@ -12,11 +12,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import ru.feskolech.yanimetv.BuildConfig
 import ru.feskolech.yanimetv.data.*
 import java.util.Calendar
@@ -87,8 +90,9 @@ fun ProfileScreen(ui: Ui) {
     val u by ui.store.data.collectAsState(); val l = LocalLook.current; val hist = remember(u.progress) { u.progress.values.sortedByDescending { it.at } }
     val eps = u.progress.values.sumOf { it.seen.size }; val h = (u.watchedMs / 3_600_000).toInt(); val min = (u.watchedMs / 60000).toInt()
     val taste = remember(u.fav, u.progress) { (u.fav + hist.map { it.anime }).distinctBy { it.id }.flatMap { it.genres }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5) }
-    KeepInView(.2f) { Column(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp).verticalScroll(rememberScrollState()).padding(top = if (l.manga) 14.dp else 28.dp, bottom = 60.dp)) {
-        Row(Modifier.padding(start = padStart(), end = 26.dp).fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Column { H1("Профиль"); T("История и избранное хранятся на этом устройстве", 11.5.sp, Modifier.padding(top = 4.dp), l.mut) }; Btn("Настройки", { ui.tab("settings") }, icon = Ic.Gear) }
+    val scroll = rememberScrollState()
+    KeepInView(.2f) { Column(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp).verticalScroll(scroll).padding(top = if (l.manga) 14.dp else 28.dp, bottom = 60.dp)) {
+        Row(Modifier.topOf(scroll).padding(start = padStart(), end = 26.dp).fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { AccountHead(ui) }
         Row(Modifier.padding(start = padStart(), end = 26.dp, top = 16.dp, bottom = 22.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
             listOf("$eps" to "${plural(eps, "серия", "серии", "серий")} просмотрено", (if (h > 0) "$h" else "$min") to if (h > 0) "${plural(h, "час", "часа", "часов")} за просмотром" else "${plural(min, "минута", "минуты", "минут")} за просмотром", "${u.fav.size}" to "в избранном").forEach { (n, t) -> Column(Modifier.weight(1f).fillMaxHeight().background(l.pan, RoundedCornerShape(l.r)).then(if (l.manga) Modifier.border(2.5.dp, l.ink) else Modifier).padding(14.dp)) { T(n, 32.sp, w = FontWeight.Bold, head = true, line = 1.1f); T(t, 11.5.sp, color = l.mut) } }
             Column(Modifier.weight(2f).background(l.pan, RoundedCornerShape(l.r)).then(if (l.manga) Modifier.border(2.5.dp, l.ink) else Modifier).padding(14.dp), Arrangement.spacedBy(4.dp)) { T("Чаще всего смотрите", 11.5.sp, color = l.mut)
@@ -99,6 +103,24 @@ fun ProfileScreen(ui: Ui) {
         if (hist.isEmpty()) T("Пока пусто", 12.sp, Modifier.padding(start = padStart()), l.mut)
         else Strip(hist, padStart() - 4.dp, if (l.manga) 13.dp else 8.dp) { i, p, mod, f -> Cell(p.anime, if (p.anime.isMovie) "Фильм" else "Серия ${p.ep}", { ui.open(p.anime) }, mod.width(108.dp), "h:$i", "", { quickMenu(ui, p.anime) }, f) }
     } }
+}
+
+@Composable
+private fun AccountHead(ui: Ui) {
+    val l = LocalLook.current; val st by ui.app.sync.state.collectAsState(); val busy by ui.app.sync.busy.collectAsState(); val a = st.account; val wait = st.favOps.size + st.watchOps.size
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (a != null && a.avatar.isNotEmpty()) Img(a.avatar, Modifier.size(46.dp).clip(RoundedCornerShape(if (l.manga) 0.dp else 23.dp)).then(if (l.manga) Modifier.border(2.5.dp, l.ink) else Modifier))
+        Column { H1(a?.name ?: "Профиль")
+            T(when { a == null -> "История и избранное хранятся на этом устройстве"; st.expired -> "Вход устарел, войдите ещё раз"; busy -> "Синхронизация…"; st.syncedAt == 0L -> "Не получилось связаться с YummyAnime"; else -> "Синхронизировано " + ago(st.syncedAt / 1000) + if (wait > 0) " · ждёт отправки: $wait" else "" }, 11.5.sp, Modifier.padding(top = 4.dp), l.mut) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (a == null || st.expired) Btn("Войти в аккаунт", ui::login, icon = Ic.User, main = true, key = "login") else Btn("Обновить", { ui.scope.launch { if (!ui.app.sync.sync()) ui.say("Не получилось связаться с YummyAnime") } }, key = "login")
+        if (a != null) Btn("Выйти", { ui.show("stay") { Column(Modifier.align(Alignment.Center).width(420.dp).background(l.sheet, RoundedCornerShape(l.r)).then(if (l.manga) Modifier.border(3.dp, l.ink) else Modifier).padding(24.dp), Arrangement.spacedBy(12.dp)) {
+            H2("Выйти из аккаунта?"); T("Избранное и история останутся на телевизоре. Если потом войдёт другой человек, их заменят его списки.", 12.5.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Btn("Остаться", { ui.hide() }, main = true, key = "stay"); Btn("Выйти", { ui.app.sync.logout(); ui.hide(); ui.stack.last().page.pending = "login" }, key = "out") }
+        } } }, key = "exit")
+        Btn("Настройки", { ui.tab("settings") }, icon = Ic.Gear)
+    }
 }
 
 /* ---------- настройки ---------- */
@@ -114,14 +136,16 @@ fun SettingsScreen(ui: Ui) {
         }
     }
     @Composable fun head(i: Ic, t: String) = Row(Modifier.padding(top = 16.dp, bottom = 7.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Icon(i, l.fg, 16.dp); H2(t) }
-    KeepInView(.24f) { Column(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp).verticalScroll(rememberScrollState()).padding(start = padStart(), end = 26.dp, top = if (l.manga) 14.dp else 28.dp, bottom = 90.dp)) {
+    val scroll = rememberScrollState(); if (l.manga) { val ctx = LocalContext.current; LaunchedEffect(Unit) { ui.warm(ctx) } }
+    KeepInView(.24f) { Column(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp).verticalScroll(scroll).padding(start = padStart(), end = 26.dp, top = if (l.manga) 14.dp else 28.dp, bottom = 90.dp)) {
         H1("Настройки")
         head(Ic.Home, "Внешний вид")
-        row("Стиль", "Меняет все экраны, избранное и история остаются", "style", s.style, listOf("kino" to "Кинозал", "manga" to "Манга"), { if (it == "manga") listOf(Color(0xFFFFD21F), Color(0xFF121014)) else listOf(Color(0xFF8E2F3C), Color(0xFF2A1216)) }) { v -> set { it.copy(style = v) } }
+        Box(Modifier.topOf(scroll)) { Column { row("Стиль", "Меняет все экраны, избранное и история остаются", "style", s.style, listOf("kino" to "Кинозал", "manga" to "Манга"), { if (it == "manga") listOf(Color(0xFFFFD21F), Color(0xFF121014)) else listOf(Color(0xFF8E2F3C), Color(0xFF2A1216)) }) { v -> ui.restyle(v) } } }
         val themes = if (l.manga) MANGA_THEMES else KINO_THEMES
         row("Тема", "У каждого стиля свои", "theme", if (l.manga) s.mangaTheme else s.kinoTheme, themes.map { it.id to it.name }, { k -> themes.first { it.id == k }.swatch }) { v -> set { if (l.manga) it.copy(mangaTheme = v) else it.copy(kinoTheme = v) } }
         row("Размер интерфейса", "Текст и карточки растут вместе", "ui", s.ui, listOf(.88f to "Мелкий", 1f to "Обычный", 1.12f to "Крупный", 1.25f to "Огромный")) { v -> set { it.copy(ui = v) } }
         row("Подписи в меню", "Значки освобождают место под постеры", "menu", s.menu, listOf("names" to "Показывать", "icons" to "Только значки")) { v -> set { it.copy(menu = v) } }
+        row("Часы", "Время в правом верхнем углу", "clock", s.clock, listOf("off" to "Не показывать", "plain" to "Без фона", "box" to "С фоном")) { v -> set { it.copy(clock = v) } }
         head(Ic.Play, "Просмотр")
         row("Качество по умолчанию", "Если такого нет, включится ближайшее ниже", "q", s.quality, listOf(1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")) { v -> set { it.copy(quality = v) } }
         row("Что включать первым", "Ваш выбор запоминается для каждого тайтла", "voice", s.voice, listOf("any" to "Популярную озвучку", "dub" to "Дубляж", "sub" to "Субтитры")) { v -> set { it.copy(voice = v) } }
@@ -133,6 +157,11 @@ fun SettingsScreen(ui: Ui) {
         row("Эндинг", "С кнопкой не пропустите сцену после титров", "ed", s.ending, sk) { v -> set { it.copy(ending = v) } }
         row("Следующая серия", "Отсчёт 8 секунд, можно отменить", "next", s.autonext, listOf(true to "Включать саму", false to "Спрашивать")) { v -> set { it.copy(autonext = v) } }
         head(Ic.Spark, "О приложении")
-        T("YAnimeTV ${BuildConfig.VERSION_NAME}. Данные и видео: YummyAnime", 12.sp, color = l.mut)
+        Tap({ ui.show("upd") { AboutPanel(ui) } }, Modifier.fillMaxWidth(), "about") { on -> val fg = if (on) l.onFoc else l.fg
+            Row(Modifier.fillMaxWidth().background(if (on) l.foc else l.pan, RoundedCornerShape(l.r)).then(if (l.manga) Modifier.border(2.dp, l.ink) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { T("YAnimeTV ${BuildConfig.VERSION_NAME}", 14.sp, color = fg, w = FontWeight.Bold); T(ABOUT_SHORT, 11.sp, Modifier.padding(top = 3.dp), fg.copy(.8f), lines = 2) }
+                T(ui.update.found?.let { "Есть версия ${it.version}" } ?: "Подробнее и обновление", 11.5.sp, color = fg, w = FontWeight.SemiBold)
+            }
+        }
     } }
 }

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +53,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import ru.feskolech.yanimetv.data.Anime
 
 /* ---------- фокус ---------- */
@@ -100,8 +102,9 @@ class GroupMemory { internal val items = HashMap<Int, FocusRequester>(); interna
 
 @Composable fun rememberGroup() = remember { GroupMemory() }
 
-fun Modifier.group(m: GroupMemory, first: Int = 0): Modifier = focusProperties {
-    onEnter = { if (requestedFocusDirection == FocusDirection.Up || requestedFocusDirection == FocusDirection.Down) (m.items[m.last] ?: m.items[first])?.let { r -> runCatching { r.requestFocus() } } }
+/** [fresh]: сверху всегда попадаем на первый элемент, а снизу возвращаемся туда, где были. */
+fun Modifier.group(m: GroupMemory, first: Int = 0, fresh: Boolean = false): Modifier = focusProperties {
+    onEnter = { val d = requestedFocusDirection; if (d == FocusDirection.Up || d == FocusDirection.Down) (m.items[m.last].takeIf { !fresh || d == FocusDirection.Up } ?: m.items[first].takeIf { !fresh || d == FocusDirection.Down })?.let { r -> runCatching { r.requestFocus() } } }
 }.focusGroup()
 
 @Composable
@@ -112,7 +115,7 @@ fun Modifier.groupItem(m: GroupMemory, i: Int): Modifier {
 }
 
 /** Фокус не выходит за пределы панели или окна. */
-fun Modifier.trap(): Modifier = focusProperties { onExit = { if (requestedFocusDirection != FocusDirection.Exit) cancelFocusChange() } }.focusGroup()
+fun Modifier.trap(open: () -> Boolean = { false }): Modifier = focusProperties { onExit = { if (!open() && requestedFocusDirection != FocusDirection.Exit) cancelFocusChange() } }.focusGroup()
 
 @OptIn(ExperimentalFoundationApi::class)
 private class Spec(val f: (Float, Float, Float) -> Float) : BringIntoViewSpec { override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = f(offset, size, containerSize) }
@@ -129,6 +132,10 @@ fun KeepInView(margin: Float = .2f, content: @Composable () -> Unit) {
 @Composable
 fun NoAutoScroll(content: @Composable () -> Unit) { val s = remember { Spec { _, _, _ -> 0f } }; CompositionLocalProvider(LocalBringIntoViewSpec provides s, content = content) }
 
+/** Фокус вернулся в шапку: показываем её целиком, а не только выбранную кнопку. */
+@Composable
+fun Modifier.topOf(scroll: ScrollState): Modifier { val sc = rememberCoroutineScope(); return onFocusChanged { if (it.hasFocus && scroll.value > 0) sc.launch { withFrameNanos { }; scroll.animateScrollTo(0, tween(260)) } } }
+
 /* ---------- текст, картинки, кнопки ---------- */
 
 @Composable
@@ -140,10 +147,20 @@ fun T(text: String, size: TextUnit = 12.sp, modifier: Modifier = Modifier, color
 /** Картинка с запасной: кадры серий есть не всегда, а AVIF открывают только новые версии Android. */
 @Composable
 fun Img(url: String?, modifier: Modifier = Modifier, fallback: String? = null, top: Boolean = false) {
-    var bad by remember(url) { mutableStateOf(url.isNullOrEmpty()) }; var ready by remember(url) { mutableStateOf(false) }
+    val spare = fallback != null && fallback != url; var bad by remember(url) { mutableStateOf(url.isNullOrEmpty()) }; var ready by remember(url) { mutableStateOf(false) }
     // Кадры иногда грузятся по нескольку секунд: до этого на их месте постер, а не пустая плашка
-    if (!bad && !ready && fallback != null && fallback != url) Box(modifier) { AsyncImage(fallback, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter); AsyncImage(url, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, onError = { bad = true }, onSuccess = { ready = true }) }
-    else AsyncImage(if (bad) fallback else url, null, modifier, contentScale = ContentScale.Crop, alignment = if (top || bad) Alignment.TopCenter else Alignment.Center, onError = { if (!bad) bad = true })
+    Box(modifier) {
+        if (spare && !ready) Pic(fallback, if (bad || top) Alignment.TopCenter else Alignment.Center)
+        if (!bad) Pic(url, if (top) Alignment.TopCenter else Alignment.Center, if (spare) 1 else 5, { ready = true }) { if (spare) bad = true }
+    }
+}
+
+/** Одна ошибка сети не должна оставить карточку пустой навсегда: пробуем ещё, каждый раз чуть позже. */
+@Composable
+private fun BoxScope.Pic(url: String?, align: Alignment, tries: Int = 5, ok: () -> Unit = {}, fail: () -> Unit = {}) {
+    var n by remember(url) { mutableIntStateOf(0) }; var lost by remember(url) { mutableStateOf(false) }
+    if (lost) LaunchedEffect(Unit) { delay(500L * (n + 1)); n++; lost = false }
+    key(n) { AsyncImage(url, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, alignment = align, onSuccess = { ok() }, onError = { if (n + 1 < tries) lost = true else fail() }) }
 }
 
 /** Самый живой цвет постера. Считается один раз на уменьшенной копии. */

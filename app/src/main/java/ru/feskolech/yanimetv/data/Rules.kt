@@ -49,3 +49,28 @@ fun plural(n: Int, one: String, few: String, many: String) = when { n % 100 in 1
 fun Anime.meta(): String = listOf(if (year > 0) "$year" else "", if (isMovie) "Фильм" else typeName, when { isMovie || aired == 0 -> ""; status == "ongoing" -> "$aired из ${if (count > 0) count else "?"}"; else -> "$aired ${plural(aired, "серия", "серии", "серий")}" }).filter { it.isNotEmpty() }.joinToString(" · ")
 fun clock(ms: Long): String { val s = maxOf(0, ms / 1000); val h = s / 3600; return if (h > 0) "%d:%02d:%02d".format(h, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60) }
 fun cut(s: String, n: Int) = if (s.length <= n) s else s.take(n).substringBeforeLast(' ').trimEnd(',', '.', ';', ':', '—', '-', ' ') + "…"
+
+/* ---------- объединение с аккаунтом ---------- */
+
+/** Просмотр серии на любом устройстве; время в секундах. */
+data class Watched(val anime: Anime, val ep: String, val sec: Int, val dur: Int, val at: Long) {
+    /** Хвост серии на сервер не уходит, поэтому конец считаем чуть раньше. */
+    val done get() = dur > 0 && sec >= minOf(dur * DONE, dur - 12f)
+}
+
+/** Список с сервера плюс то, что ещё не отправлено. Подробности тайтла берём местные: на сервере их меньше. */
+fun mergeFav(local: List<Anime>, server: List<Anime>, ops: Map<Int, Boolean>): List<Anime> {
+    val mine = local.associateBy { it.id }; val have = server.map { it.id }.toSet()
+    return local.filter { it.id !in have && ops[it.id] == true } + server.filter { ops[it.id] != false }.map { s -> mine[s.id]?.copy(status = s.status.ifEmpty { mine.getValue(s.id).status }) ?: s }
+}
+
+/** Чужой просмотр заменяет местный, только если он новее и сообщает что-то новое. Досмотренные серии складываются. */
+fun mergeHistory(local: Map<Int, Progress>, remote: List<Watched>): Map<Int, Progress> = local + remote.filter { it.sec >= 30 && it.ep.isNotEmpty() && it.anime.id > 0 }.groupBy { it.anime.id }.map { (id, all) ->
+    val old = local[id]; val last = all.maxBy { it.at }; val seen = (old?.seen.orEmpty() + all.filter { it.done }.sortedBy { it.at }.map { it.ep }).distinct()
+    val known = old != null && (last.at * 1000 <= old.at || last.done && last.ep in old.seen || last.ep == old.ep && kotlin.math.abs(last.sec * 1000L - old.pos) < 15_000)
+    // Досмотренную серию прячем, пока не знаем, есть ли следующая
+    id to if (known) old!!.copy(seen = seen) else (last.dur * 1000L).let { dur -> Progress(old?.anime ?: last.anime, last.ep, if (last.done) dur else last.sec * 1000L, dur, last.at * 1000, seen, hidden = last.done) }
+}
+
+/** Серия досмотрена, а следующая уже вышла: ставим её. */
+fun advance(p: Progress, eps: List<String>, show: Boolean): Progress = if (p.part < DONE) p else eps.getOrNull(eps.indexOf(p.ep).takeIf { it >= 0 }?.plus(1) ?: -1)?.let { p.copy(ep = it, pos = 0, dur = 0, hidden = p.hidden && !show) } ?: p

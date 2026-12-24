@@ -26,6 +26,15 @@ class RulesTest {
         val l = listOf(v("1", "A", "Kodik"), v("1", "S", "Kodik", DubKind.Sub))
         assertEquals("S", pickVoice(l, "S", "any")?.dub); assertEquals("S", pickVoice(l, null, "sub")?.dub); assertEquals("A", pickVoice(l, "нет такой", "dub")?.dub); assertNull(pickVoice(emptyList(), null, "any"))
     }
+    @Test fun cvhFindsEpisodeAndMovie() {
+        fun o(s: String) = Json.parseToJsonElement(s).jsonObject
+        val l = listOf(o("""{"episode":1,"voiceStudio":"A","vkId":"1"}"""), o("""{"episode":2,"voiceStudio":"a","vkId":"2"}""")); val film = listOf(o("""{"voiceStudio":"A","vkId":"9"}"""))
+        assertEquals(l[1], pickCvh(l, 2, "A")); assertNull(pickCvh(l, 3, "A")); assertEquals(film[0], pickCvh(film, 1, "A")); assertNull(pickCvh(film, 1, "B"))
+    }
+    @Test fun aksorSkipsEmptyAndEncodesSpaces() = assertEquals(mapOf(1080 to "https://x/JAM%20CLUB/1080.mpd"), parseAksor(Json.parseToJsonElement("""{"q360":null,"q1080":"https://x/JAM CLUB/1080.mpd"}""").jsonObject))
+    @Test fun exactYearInFilter() { val y = Filter(year = "2019").params(); assertTrue("from_year" to "2019" in y && "to_year" to "2019" in y) }
+    @Test fun versionsCompareByNumbers() { assertTrue(newer("0.10.0", "0.9.9")); assertTrue(newer("v1.0", "0.2.0")); assertTrue(!newer("0.2.0", "0.2")); assertTrue(!newer("0.1.9", "0.2.0")) }
+    @Test fun backupNodeKeepsSignature() { val s = Stream(mapOf(1080 to "https://vd1.okcdn.ru/?sig=a_b&id=5"), false, "vd2.okcdn.ru").moved()!!; assertEquals("https://vd2.okcdn.ru/?sig=a_b&id=5", s.urls[1080]); assertNull(s.moved()) }
     @Test fun brokenEndingIsReplaced() { assertEquals(Skip(1390, 1400), endingOf(v("1", "A", "Kodik", end = Skip(10, 90)), 1400)); assertEquals(Skip(1281, 1370), endingOf(v("1", "A", "Kodik", end = Skip(1281, 1370)), 1400)) }
 
     @Test fun kodikLinkDecodes() {
