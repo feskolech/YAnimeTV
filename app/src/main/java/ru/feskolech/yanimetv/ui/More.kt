@@ -145,7 +145,7 @@ fun SettingsScreen(ui: Ui) {
         row("Тема", "У каждого стиля свои", "theme", if (l.manga) s.mangaTheme else s.kinoTheme, themes.map { it.id to it.name }, { k -> themes.first { it.id == k }.swatch }) { v -> set { if (l.manga) it.copy(mangaTheme = v) else it.copy(kinoTheme = v) } }
         row("Размер интерфейса", "Текст и карточки растут вместе", "ui", s.ui, listOf(.88f to "Мелкий", 1f to "Обычный", 1.12f to "Крупный", 1.25f to "Огромный")) { v -> set { it.copy(ui = v) } }
         row("Подписи в меню", "Значки освобождают место под постеры", "menu", s.menu, listOf("names" to "Показывать", "icons" to "Только значки")) { v -> set { it.copy(menu = v) } }
-        row("Часы", "Время в правом верхнем углу", "clock", s.clock, listOf("off" to "Не показывать", "plain" to "Без фона", "box" to "С фоном")) { v -> set { it.copy(clock = v) } }
+        row("Часы", "Время в правом верхнем углу, и во время просмотра тоже", "clock", s.clock, listOf("off" to "Не показывать", "plain" to "Без фона", "box" to "С фоном")) { v -> set { it.copy(clock = v) } }
         head(Ic.Play, "Просмотр")
         row("Качество по умолчанию", "Если такого нет, включится ближайшее ниже", "q", s.quality, listOf(1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")) { v -> set { it.copy(quality = v) } }
         row("Что включать первым", "Ваш выбор запоминается для каждого тайтла", "voice", s.voice, listOf("any" to "Популярную озвучку", "dub" to "Дубляж", "sub" to "Субтитры")) { v -> set { it.copy(voice = v) } }

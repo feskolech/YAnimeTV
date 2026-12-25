@@ -51,7 +51,11 @@ private val JSON = "application/json; charset=utf-8".toMediaType()
 /** «Любимое» в списках пользователя. */
 private const val FAV_LIST = 4
 
-class HttpError(val code: Int) : IOException("HTTP $code")
+/** [kind] и [say]: номер ошибки и её текст из ответа сервера, если он их прислал. */
+class HttpError(val code: Int, val kind: Int = 0, val say: String = "") : IOException("HTTP $code") {
+    /** О проверке «я не робот» сервер может сказать и кодом ответа, и только в тексте. */
+    val captcha get() = code == 420 || kind == 5 || say.contains("captcha", true) || say.contains("капч", true)
+}
 
 class Api(private val http: OkHttpClient, private val token: String, private val base: String = "https://api.yani.tv", private val cache: Cache? = null) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -87,7 +91,7 @@ class Api(private val http: OkHttpClient, private val token: String, private val
             .method(method, body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "{}".toRequestBody(JSON)).build()
         http.newCall(rq).execute().use { r ->
             r.header("X-Quota-Remaining")?.toIntOrNull()?.let { quota = Quota(r.header("X-Quota-Limit")?.toIntOrNull() ?: 0, it, r.header("X-Quota-Reset")?.toLongOrNull() ?: 0) }
-            if (!r.isSuccessful) throw HttpError(r.code)
+            if (!r.isSuccessful) { val e = runCatching { json.parseToJsonElement(r.peekBody(8192).string()).obj }.getOrNull(); throw HttpError(r.code, e?.get("error_code").int, e?.get("error").str.trim()) }
             json.parseToJsonElement(r.body!!.string()).jsonObject["response"] ?: throw IOException("Пустой ответ")
         }
     }

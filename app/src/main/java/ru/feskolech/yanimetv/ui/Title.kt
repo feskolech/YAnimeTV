@@ -32,7 +32,7 @@ fun TitleScreen(ui: Ui, id: Int) {
     val d = m.d.value ?: ui.api.cached(id)
     if (d == null) { Box(Modifier.fillMaxSize().padding(start = padStart(), top = padTop())) { if (m.d.error) Message(ui.err) { m.d.reload() } else Dots(Modifier.align(Alignment.Center)) }; return }
     val a = d.anime; rememberTint(a.poster)
-    LaunchedEffect(a.id, Tint.known[a.poster]) { Tint.known[a.poster]?.let { Tint.color = it }; ui.backdrop = a to d.cover }
+    LaunchedEffect(a.id, Tint.known[a.poster]) { Tint.known[a.poster]?.let { Tint.color = it }; ui.backdrop = a to (d.cover ?: a.large) }
     LaunchedEffect(d) { m.extra = ui.extra(d); ui.store.advance(a.id, if (ui.store.now.settings.filler == "skip") line(d.episodes, m.extra, ui.store.now.progress[a.id]?.ep) else d.episodes) }
     val scroll = rememberScrollState()
     KeepInView(.16f) { Column(Modifier.fillMaxSize().padding(top = if (l.manga) 50.dp else 0.dp).verticalScroll(scroll)) {
@@ -69,10 +69,11 @@ private fun Facts(d: Details) { val l = LocalLook.current; val a = d.anime
 @Composable
 private fun Actions(ui: Ui, d: Details) {
     val u by ui.store.data.collectAsState(); val a = d.anime; val p = u.progress[a.id]; val fav = u.fav.any { it.id == a.id }; val wait = u.remind.any { it.id == a.id }
-    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        if (d.episodes.isEmpty()) Btn(if (wait) "Вы ждёте этот тайтл" else "Жду выхода", { ui.remind(a) }, icon = if (wait) Ic.Check else Ic.Bell, main = true, key = "main")
-        else Btn(when { p == null || p.hidden && a.isMovie -> if (a.isMovie) "Смотреть" else "Смотреть с ${d.episodes.first()} серии"; a.isMovie -> "Продолжить"; p.hidden -> "Пересмотреть ${p.ep} серию"; else -> "Продолжить с ${p.ep} серии" }, { ui.play(a.id) }, icon = Ic.Play, main = true, key = "main")
-        Btn(if (fav) "В избранном" else "В избранное", { ui.fav(a) }, icon = if (fav) Ic.HeartOn else Ic.Heart, sel = fav, key = "fav")
+    val g = rememberGroup()
+    Row(Modifier.group(g, 0, fresh = true), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        if (d.episodes.isEmpty()) Btn(if (wait) "Вы ждёте этот тайтл" else "Жду выхода", { ui.remind(a) }, Modifier.groupItem(g, 0), icon = if (wait) Ic.Check else Ic.Bell, main = true, key = "main")
+        else Btn(when { p == null || p.hidden && a.isMovie -> if (a.isMovie) "Смотреть" else "Смотреть с ${d.episodes.first()} серии"; a.isMovie -> "Продолжить"; p.hidden -> "Пересмотреть ${p.ep} серию"; else -> "Продолжить с ${p.ep} серии" }, { ui.play(a.id) }, Modifier.groupItem(g, 0), icon = Ic.Play, main = true, key = "main")
+        Btn(if (fav) "В избранном" else "В избранное", { ui.fav(a) }, Modifier.groupItem(g, 1), icon = if (fav) Ic.HeartOn else Ic.Heart, sel = fav, key = "fav")
     }
 }
 
@@ -80,8 +81,8 @@ private fun Actions(ui: Ui, d: Details) {
 @Composable
 private fun Desc(ui: Ui, a: Anime, n: Int, modifier: Modifier) {
     val l = LocalLook.current; val text = a.desc.replace(Regex("\n+"), " ")
-    if (text.isEmpty()) { T("Описания пока нет", 12.sp, modifier.padding(vertical = 8.dp), l.mut); return }
-    if (text.length <= n) { T(text, 12.sp, modifier.padding(vertical = 8.dp), line = 1.45f); return }
+    if (text.isEmpty()) { T("Описания пока нет", 12.sp, modifier.padding(horizontal = 10.dp, vertical = 7.dp), l.mut); return }
+    if (text.length <= n) { T(text, 12.sp, modifier.padding(horizontal = 10.dp, vertical = 7.dp), line = 1.45f); return }
     Tap({ ui.show("close") { FullText(ui, a) } }, modifier, "desc") { on ->
         Column(Modifier.background(if (on) l.foc else Color.Transparent, RoundedCornerShape(if (l.manga) 14.dp else 6.dp)).padding(horizontal = 10.dp, vertical = 7.dp)) { T(cut(text, n), 12.sp, color = if (on) l.onFoc else l.fg, line = 1.45f) }
     }

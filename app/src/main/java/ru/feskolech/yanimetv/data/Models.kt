@@ -64,6 +64,9 @@ internal val JsonElement?.num get() = (this as? JsonPrimitive)?.doubleOrNull ?: 
 internal val JsonElement?.int get() = num.toInt()
 internal val JsonElement?.long get() = (this as? JsonPrimitive)?.longOrNull ?: 0L
 
+/** Тот же постер в полном размере: на большой фон обычный растягивается в кашу. */
+val Anime.large get() = poster.replace("/posters/big/", "/posters/full/").replace(".webp", ".jpg")
+
 fun fullUrl(u: String) = if (u.startsWith("//")) "https:$u" else u
 
 private val TAGS = Regex("""\[/?[^\]]+]|<[^>]+>|\*\*""")

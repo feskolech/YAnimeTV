@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import ru.feskolech.yanimetv.data.*
 import kotlin.math.abs
@@ -133,8 +134,9 @@ private fun Hero(ui: Ui, t: Tile?) {
     val tint = rememberTint(a.poster)
     LaunchedEffect(a.id, Tint.known[a.poster]) { delay(120); Tint.known[a.poster]?.let { Tint.color = it } }
     LaunchedEffect(a.id) {
-        delay(160); ui.backdrop = a to ui.api.cached(a.id)?.cover
-        if (ui.api.cached(a.id) == null) ui.peek(a.id)?.cover?.let { ui.backdrop = a to it }
+        delay(160); val d = ui.api.cached(a.id); ui.backdrop = a to d?.let { it.cover ?: a.large }
+        // Одна картинка на тайтл: или кадр, или большой постер, если кадров нет. Смены одного на другое не бывает
+        if (d == null) { val c = ui.peek(a.id)?.cover ?: a.large; ensureActive(); ui.backdrop = a to c }
     }
     // Прижато к ленте: свободное место остаётся сверху, а не между описанием и сериями
     Column(Modifier.padding(start = padStart()).width(440.dp).height(HERO - 12.dp), Arrangement.Bottom) {

@@ -1,5 +1,6 @@
 package ru.feskolech.yanimetv.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -34,7 +35,14 @@ data class SyncState(
     val favOps: Map<Int, Boolean> = emptyMap(), val watchOps: Map<Long, WatchOp> = emptyMap(), val check: List<Int> = emptyList(), val syncedAt: Long = 0,
 )
 
-enum class LoginResult { Ok, Wrong, Captcha, Offline }
+sealed interface LoginResult {
+    data object Ok : LoginResult
+    data object Captcha : LoginResult
+    /** Сервер отказал: [say] его словами, [account] значит, что дело в почте или пароле. */
+    data class Refused(val say: String, val account: Boolean) : LoginResult
+    /** Ответа нет или он непонятен; [why] помогает разобраться по фотографии экрана. */
+    data class Offline(val why: String) : LoginResult
+}
 
 private const val HISTORY_PAGE = 100
 private const val DAY = 24 * 3600_000L
@@ -63,11 +71,20 @@ class Sync(private val api: Api, private val store: Store, private val file: Fil
     fun flush() = runCatching { write() }
 
     suspend fun login(mail: String, password: String, captcha: String? = null): LoginResult {
+        var token = ""
         val acc = try {
-            api.profile(api.login(mail, password, captcha))
+            token = api.login(mail, password, captcha); api.profile(token)
         } catch (e: HttpError) {
-            return when (e.code) { 420 -> LoginResult.Captcha; 400, 401, 403, 404 -> LoginResult.Wrong; else -> LoginResult.Offline }
-        } catch (e: IOException) { return LoginResult.Offline }
+            log("вход: ${if (token.isEmpty()) "login" else "profile"} ${e.code}, ошибка ${e.kind}: ${e.say}")
+            return when {
+                token.isNotEmpty() -> LoginResult.Offline("профиль ${e.code}")
+                e.captcha -> LoginResult.Captcha
+                e.code == 429 || e.kind == 6 -> LoginResult.Refused(e.say.ifEmpty { "Слишком много попыток входа. Подождите несколько минут." }, false)
+                e.code in 400..499 -> LoginResult.Refused(e.say.ifEmpty { "Неверная почта или пароль" }, true)
+                else -> LoginResult.Offline("${e.code}")
+            }
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) { log("вход: $e"); return LoginResult.Offline(e.javaClass.simpleName) }
         val foreign = flow.value.owner.let { it != 0 && it != acc.id }
         // На устройстве списки другого человека: в новый аккаунт они попасть не должны
         if (foreign) store.update { it.copy(fav = emptyList(), progress = emptyMap(), watchedMs = 0) }

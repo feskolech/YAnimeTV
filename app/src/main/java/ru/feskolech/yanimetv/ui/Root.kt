@@ -1,5 +1,6 @@
 package ru.feskolech.yanimetv.ui
 
+import android.content.Context
 import android.text.format.DateFormat
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
@@ -29,6 +30,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -36,6 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,11 +49,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.feskolech.yanimetv.App
 import ru.feskolech.yanimetv.data.Anime
 import ru.feskolech.yanimetv.data.Details
 import ru.feskolech.yanimetv.data.MONTHS
 import ru.feskolech.yanimetv.data.cut
+import ru.feskolech.yanimetv.data.large
 import ru.feskolech.yanimetv.data.meta
 import java.util.Calendar
 import java.util.Date
@@ -154,7 +162,7 @@ fun Root(ui: Ui, exit: () -> Unit) {
     CompositionLocalProvider(LocalLook provides look, LocalDensity provides density) {
         val entry = ui.stack.last(); val playing = entry.screen is Screen.Play
         val content = remember { FocusRequester() }; val over = remember { FocusRequester() }
-        var has by remember { mutableStateOf(false) }; var inside by remember { mutableStateOf(false) }; var overHas by remember { mutableStateOf(false) }
+        var has by remember { mutableStateOf(false) }; var insideOf by remember { mutableIntStateOf(-1) }; val inside = insideOf == entry.id; var overHas by remember { mutableStateOf(false) }
         val navPage = remember { Page() }; val holder = rememberSaveableStateHolder()
         var exitAt by remember { mutableLongStateOf(0L) }
         BackHandler { if (ui.swap == null && !ui.back()) { val n = System.currentTimeMillis(); if (n - exitAt < 2500) exit() else { exitAt = n; ui.say("Нажмите «Назад» ещё раз, чтобы выйти") } } }
@@ -165,12 +173,12 @@ fun Root(ui: Ui, exit: () -> Unit) {
                 delay(if (waited < 600) 60 else 200); waited += 60
                 val pg = if (ui.overlay != null) ui.overlayPage else entry.page
                 if (pg.pending != null && waited > 4000) pg.pending = null
-                if (ui.overlay != null) { if (!overHas && pg.pending == null) runCatching { over.requestFocus() } } else if ((!has || entry.fresh && !inside) && pg.pending == null) runCatching { content.requestFocus() }
+                if (ui.overlay != null) { if (!overHas && pg.pending == null) runCatching { over.requestFocus() } } else if ((!has || entry.fresh && insideOf != entry.id) && pg.pending == null) runCatching { content.requestFocus() }
                 if (has || overHas) waited = maxOf(waited, 600)
             }
         }
         fun toContent() { if (entry.page.last?.let { entry.page.focus(it) } != true) runCatching { content.requestFocus() } }
-        // Пока фокус переходит с окна или прошлого экрана, меню его не ловит
+        // Пока фокус переходит с окна или прошлого экрана, меню его не ловит. «Внутри» считаем для каждого экрана отдельно: у нового фокуса ещё не было
         var nav by remember { mutableStateOf(false) }; val busy = entry.page.pending != null || ui.overlay != null; val locked = remember { mutableStateOf(false) }; locked.value = busy && !nav && !inside
         Box(Modifier.fillMaxSize().onFocusChanged { has = it.hasFocus }.onPreviewKeyEvent { if (has) entry.fresh = false; ui.swap != null }) {
             FilmStrip(ui)
@@ -179,7 +187,7 @@ fun Root(ui: Ui, exit: () -> Unit) {
             key(entry.id) {
                 holder.SaveableStateProvider(entry.id) {
                     CompositionLocalProvider(LocalPage provides entry.page) {
-                        Box(Modifier.fillMaxSize().onFocusChanged { inside = it.hasFocus; if (it.hasFocus) entry.fresh = false }.focusRequester(content).focusProperties {
+                        Box(Modifier.fillMaxSize().onFocusChanged { if (it.hasFocus) { insideOf = entry.id; entry.fresh = false } else if (insideOf == entry.id) insideOf = -1 }.focusRequester(content).focusProperties {
                             onEnter = { if (requestedFocusDirection == FocusDirection.Right || requestedFocusDirection == FocusDirection.Down) entry.page.last?.let { entry.page.focus(it) } }
                         }.focusGroup()) {
                             when (val sc = entry.screen) {
@@ -196,7 +204,7 @@ fun Root(ui: Ui, exit: () -> Unit) {
                 }
             }
             if (!playing) Box(Modifier.onFocusChanged { nav = it.hasFocus }) { CompositionLocalProvider(LocalPage provides navPage) { val open = { !locked.value }; if (look.manga) TopNav(ui, navPage, open, ::toContent) else SideNav(ui, navPage, open, ::toContent) } }
-            if (!playing && s.clock != "off") Clock(s.clock == "box", Modifier.align(Alignment.TopEnd))
+            if (s.clock != "off") Clock(s.clock == "box", Modifier.align(Alignment.TopEnd), playing)
             ui.overlay?.let { c ->
                 CompositionLocalProvider(LocalPage provides ui.overlayPage) {
                     Box(Modifier.fillMaxSize().background(if (look.manga) look.bg.copy(.88f) else Color.Black.copy(.7f)).onFocusChanged { overHas = it.hasFocus }.focusRequester(over).trap { ui.closing }) { c() }
@@ -222,10 +230,23 @@ private fun Background(ui: Ui, l: Look, s: Screen) {
         val b = ui.backdrop
         if (b != null && (s is Screen.Title || s == Screen.Tab("home"))) Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(.70f).fillMaxHeight(if (s is Screen.Title) .9f else .74f).clipToBounds()
             .drawWithContent { drawContent(); drawRect(Brush.horizontalGradient(0f to deep, .5f to deep.copy(.25f), 1f to Color.Transparent)); drawRect(Brush.verticalGradient(0f to deep.copy(.25f), .3f to Color.Transparent, .6f to Color.Transparent, 1f to deep)) }) {
-            Crossfade(b.second ?: b.first.poster, animationSpec = tween(450), label = "backdrop") { Img(it, Modifier.fillMaxSize(), b.first.poster, top = b.second == null) }
+            // Кадр показываем, только когда он загружен целиком. До этого держим прошлый, а если новый задержался, под ним видно мягкое свечение: постер, сжатый до двух десятков точек и растянутый обратно
+            val ctx = LocalContext.current; var shown by remember { mutableStateOf<String?>(null) }; val url = b.second
+            LaunchedEffect(b.first.id, url) {
+                if (url == shown && url != null) return@LaunchedEffect
+                val wait = launch { delay(300); shown = null }
+                // Сервер с кадрами открывается не из каждой сети, тогда выручает большой постер
+                val got = listOfNotNull(url, b.first.large.takeIf { url != null }).distinct().firstOrNull { u -> withTimeoutOrNull(6000) { SingletonImageLoader.get(ctx).execute(backdrop(ctx, u)) } is SuccessResult }
+                if (got != null) { wait.cancel(); shown = got }
+            }
+            Crossfade(b.first.poster, animationSpec = tween(500), label = "glow") { p -> AsyncImage(remember(p) { ImageRequest.Builder(ctx).data(p).size(14, 20).memoryCacheKey("glow:$p").build() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, alpha = .7f, filterQuality = FilterQuality.High) }
+            Crossfade(shown, animationSpec = tween(500), label = "backdrop") { u -> if (u != null) AsyncImage(remember(u) { backdrop(ctx, u) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = if (u == b.first.large) Alignment.TopCenter else Alignment.Center) }
         }
     }
 }
+
+/** Один и тот же запрос для загрузки и показа: вторая картинка берётся из памяти сразу. */
+private fun backdrop(ctx: Context, url: String) = ImageRequest.Builder(ctx).data(url).size(1344, 756).memoryCacheKey("bg:$url").placeholderMemoryCacheKey("bg:$url").build()
 
 /** Растр манги. Рисуется один раз в плитку: сотни точек каждый кадр на приставке заметны. */
 @Composable
@@ -278,9 +299,11 @@ private fun TopNav(ui: Ui, p: Page, open: () -> Boolean, out: () -> Unit) {
 
 /** Время в правом верхнем углу; формат берём из настроек устройства. */
 @Composable
-private fun Clock(box: Boolean, modifier: Modifier) {
+private fun Clock(box: Boolean, modifier: Modifier, film: Boolean = false) {
     val l = LocalLook.current; val ctx = LocalContext.current; var now by remember { mutableStateOf(DateFormat.getTimeFormat(ctx).format(Date())) }
     LaunchedEffect(Unit) { while (true) { delay(60_000 - System.currentTimeMillis() % 60_000 + 50); now = DateFormat.getTimeFormat(ctx).format(Date()) } }
+    // Поверх видео цвет темы не спасает: там подложка всегда тёмная, а «без фона» лишь слегка затемнена
+    if (film) { T(now, 12.sp, modifier.padding(top = 22.dp, end = if (l.manga) 26.dp else 36.dp).background(if (box) Color(0xFF121014) else Color(0x59000000), RoundedCornerShape(if (l.manga) 0.dp else 6.dp)).padding(horizontal = 9.dp, vertical = 3.dp), Color.White, FontWeight.Bold, 1, line = 1.2f); return }
     val m = modifier.padding(top = if (l.manga) 15.dp else 5.dp, end = if (l.manga) 26.dp else 22.dp)
     if (box) T(now, 12.sp, m.background(if (l.manga) Color.White else l.sheet, RoundedCornerShape(if (l.manga) 0.dp else 6.dp)).padding(horizontal = 9.dp, vertical = 3.dp), if (l.manga) Color(0xFF121014) else l.fg, FontWeight.Bold, 1, line = 1.2f)
     else T(now, 12.sp, m.padding(horizontal = 9.dp, vertical = 3.dp), if (l.manga) Color.White else l.fg, FontWeight.Bold, 1, line = 1.2f)

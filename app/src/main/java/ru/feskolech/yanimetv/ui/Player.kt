@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -317,7 +318,9 @@ fun PlayerScreen(ui: Ui, id: Int, first: String?) {
     }) {
         val em = vm.embed
         if (em != null) key(em) { EmbedView(em, vm::heard, vm::embedFailed) } else AndroidView({ c -> PlayerView(c).apply { useController = false; player = vm.exo; isFocusable = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS; setShutterBackgroundColor(android.graphics.Color.BLACK) } }, Modifier.fillMaxSize(), onRelease = { it.player = null })
-        Box(Modifier.size(1.dp).focusRequester(root).focusable())
+        // Сюда уходит фокус, когда на экране нет кнопок. Пока они есть, стрелками сюда не попасть, иначе пульт будто замирает
+        var idle by remember { mutableStateOf(false) }
+        Box(Modifier.size(1.dp).focusProperties { canFocus = idle || !visible && offer == null }.focusRequester(root).onFocusChanged { idle = it.isFocused }.focusable())
         if (vm.busy && !err) Dots(Modifier.align(Alignment.Center), Color.White)
         if (l.manga && !vm.playing && panel == null && !err && !vm.busy) Outlined("Пауза", 88.sp, if (l.theme == "night") Color.White else l.bg, Modifier.align(Alignment.Center).offset(y = (-40).dp).graphicsLayer { rotationZ = -7f })
         AnimatedVisibility(vm.seekTo != null && !visible, Modifier.align(Alignment.Center), fadeIn(), fadeOut()) { T(clock(vm.seekTo ?: vm.pos), 44.sp, color = Color.White, w = FontWeight.Bold, head = true) }
@@ -338,27 +341,27 @@ private fun Offer(text: String, part: Float, key: String, onClick: () -> Unit) {
 
 @Composable
 private fun Controls(ui: Ui, vm: PlayerVm, panel: String?, open: (String?) -> Unit) {
-    val l = LocalLook.current; val a = vm.d?.anime; val movie = a?.isMovie == true; val ink = Color(0xFF121014)
+    val l = LocalLook.current; val a = vm.d?.anime; val movie = a?.isMovie == true; val ink = Color(0xFF121014); val clock = ui.store.data.collectAsState().value.settings.clock != "off"
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Brush.verticalGradient(0f to Color(0xB0000000), .24f to Color.Transparent, .52f to Color.Transparent, 1f to Color(0xEE000000))) }) {
         val end = Calendar.getInstance().apply { timeInMillis += ((vm.dur - vm.pos) / vm.speed).toLong() }; val ends = "%02d:%02d".format(end.get(Calendar.HOUR_OF_DAY), end.get(Calendar.MINUTE))
         if (l.manga) { Row(Modifier.padding(start = 26.dp, top = 22.dp, end = 160.dp), verticalAlignment = Alignment.CenterVertically) { T(a?.title.orEmpty(), 15.sp, Modifier.weight(1f, false).background(Color.White).border(2.5.dp, ink).padding(horizontal = 13.dp, vertical = 7.dp), ink, head = true, lines = 1); if (!movie && vm.ep.isNotEmpty()) T(vm.ep, 23.sp, Modifier.graphicsLayer { rotationZ = 4f }.background(l.acc).border(2.5.dp, ink).padding(horizontal = 10.dp, vertical = 3.dp), Color.White, head = true, line = 1.15f) }
-            if (vm.dur > 0) T("До $ends", 11.5.sp, Modifier.align(Alignment.TopEnd).padding(26.dp).background(ink).padding(horizontal = 10.dp, vertical = 5.dp), Color.White, FontWeight.SemiBold)
-        } else Row(Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 26.dp), Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { T(a?.title.orEmpty(), 19.sp, color = Color.White, w = FontWeight.Bold, head = true, lines = 1); T(listOf(if (movie || vm.ep.isEmpty()) "" else "Серия ${vm.ep}", vm.video?.dub.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "), 12.sp, color = Color.White.copy(.8f)) }; if (vm.dur > 0) T("Закончится в $ends", 12.sp, color = Color.White.copy(.8f)) }
+            if (vm.dur > 0) T("До $ends", 11.5.sp, Modifier.align(Alignment.TopEnd).padding(top = if (clock) 52.dp else 26.dp, end = 26.dp).background(ink).padding(horizontal = 10.dp, vertical = 5.dp), Color.White, FontWeight.SemiBold)
+        } else Row(Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 26.dp), Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { T(a?.title.orEmpty(), 19.sp, color = Color.White, w = FontWeight.Bold, head = true, lines = 1); T(listOf(if (movie || vm.ep.isEmpty()) "" else "Серия ${vm.ep}", vm.video?.dub.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "), 12.sp, color = Color.White.copy(.8f)) }; if (vm.dur > 0) T("Закончится в $ends", 12.sp, Modifier.padding(top = if (clock) 22.dp else 0.dp), Color.White.copy(.8f)) }
 
         if (vm.error != null && panel == null) Column(Modifier.align(Alignment.Center).width(480.dp).background(if (l.manga) Color.White else Color(0xF01B1A1E), RoundedCornerShape(l.r)).then(if (l.manga) Modifier.border(3.dp, ink) else Modifier).padding(24.dp), Arrangement.spacedBy(16.dp)) {
             T(vm.error!!, 14.sp, color = if (l.manga) ink else Color.White); Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) { Btn("Повторить", { vm.retry() }, main = true, key = "retry"); if (vm.voices.size > 1) Btn("Другая озвучка", { open("dub") }, key = "panel:dub"); if (vm.next != null) Btn("Следующая серия", { vm.episode(vm.next) }, key = "enext") }
         }
         if (vm.error == null) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = if (l.manga) 26.dp else 36.dp, end = if (l.manga) 26.dp else 36.dp, bottom = 22.dp).graphicsLayer { alpha = if (panel == "eps" && !l.manga) 0f else 1f }) {
+            val page = LocalPage.current
+            // Полоса широкая, и поиск по направлению её перескакивает: порядок «кнопки, полоса, ряд снизу» задан явно
             // Крайних кнопок нет, если нет самой серии: нажимать туда нечего
-            Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (l.manga) 10.dp else 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                val side = !movie && (vm.prev != null || vm.next != null)
-                if (vm.prev != null && !movie) Ctl(Ic.Prev, "", "prev", big = true) { vm.episode(vm.prev) } else if (side) Spacer(Modifier.width(BIG))
+            Row(Modifier.offset(x = if (l.manga) 0.dp else (-11).dp).padding(bottom = if (l.manga) 10.dp else 4.dp).focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) page.focus("pp") }; onExit = { if (requestedFocusDirection == FocusDirection.Down) page.focus("tl") } }.focusGroup(), Arrangement.spacedBy(if (l.manga) 12.dp else 8.dp), Alignment.CenterVertically) {
+                if (vm.prev != null && !movie) Ctl(Ic.Prev, "", "prev", big = true) { vm.episode(vm.prev) }
                 Ctl(if (vm.playing) Ic.Pause else Ic.Play, "", "pp", big = true) { vm.toggle() }
-                if (vm.next != null && !movie) Ctl(Ic.Next, "", "next", big = true) { vm.episode(vm.next) } else if (side) Spacer(Modifier.width(BIG))
+                if (vm.next != null && !movie) Ctl(Ic.Next, "", "next", big = true) { vm.episode(vm.next) }
             }
             Timeline(vm); Spacer(Modifier.height(9.dp))
-            val page = LocalPage.current
-            Row(Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Down) page.focus(if (movie) "panel:dub" else "panel:eps") } }.focusGroup(), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+            Row(Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Down) page.focus(if (movie) "panel:dub" else "panel:eps") }; onExit = { if (requestedFocusDirection == FocusDirection.Up && panel == null) page.focus("tl") } }.focusGroup(), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
                 val items = listOfNotNull(if (movie) null else Triple("eps", Ic.List, "Серии"), Triple("dub", Ic.Mic, cut(vm.video?.dub ?: "Озвучка", 18)), if (vm.embed != null) Triple("ptr", Ic.Play, "Указатель") else null, if (vm.embed != null) null else Triple("q", Ic.Hd, if (vm.quality > 0) "${vm.quality}p" else "Качество"), if (vm.embed != null) null else Triple("sp", Ic.Speed, SPEEDS.firstOrNull { it.first == vm.speed }?.second ?: "${vm.speed}×"))
                 items.forEach { (k, i, t) -> Box { Ctl(i, t, "panel:$k") { open(k) }; if (l.manga && panel == k) Box(Modifier.above()) { Bubble(vm, k) { open(null) } } } }
             }
@@ -377,8 +380,8 @@ private fun Modifier.above() = layout { m, c -> val p = m.measure(androidx.compo
 @Composable
 private fun Ctl(i: Ic, t: String, key: String, big: Boolean = false, onClick: () -> Unit) { val l = LocalLook.current; val ink = Color(0xFF121014)
     Tap(onClick, key = key) { on ->
-        val fg = if (l.manga) (if (on) Color.White else ink) else if (on) Color(0xFF111111) else Color.White; val round = RoundedCornerShape(if (l.manga) 0.dp else 21.dp)
-        Row(Modifier.offset(y = if (l.manga && on) (-3).dp else 0.dp).then(if (big) Modifier.size(BIG, 42.dp) else Modifier.height(36.dp)).background(if (l.manga) (if (on) l.acc else Color.White) else if (on) Color.White else Color.White.copy(if (big) .16f else 0f), round).then(if (l.manga) Modifier.border(2.5.dp, ink) else Modifier).padding(horizontal = if (t.isEmpty()) 0.dp else 13.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { Icon(i, fg, if (big) 19.dp else 15.dp); if (t.isNotEmpty()) T(t, 11.5.sp, color = fg, w = FontWeight.SemiBold, lines = 1) }
+        val fg = if (l.manga) (if (on) Color.White else ink) else if (on && !big) Color(0xFF111111) else Color.White; val round = RoundedCornerShape(if (l.manga) 0.dp else 21.dp); val ring = big && !l.manga
+        Row(Modifier.offset(y = if (l.manga && on) (-3).dp else 0.dp).then(if (big) Modifier.size(if (ring) 42.dp else BIG, 42.dp) else Modifier.height(36.dp)).background(if (l.manga) (if (on) l.acc else Color.White) else if (on && !ring) Color.White else Color.Transparent, round).then(if (l.manga) Modifier.border(2.5.dp, ink) else if (ring && on) Modifier.border(2.dp, Color.White, round) else Modifier).padding(horizontal = if (t.isEmpty()) 0.dp else 13.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { Icon(i, fg, if (big) 19.dp else 15.dp); if (t.isNotEmpty()) T(t, 11.5.sp, color = fg, w = FontWeight.SemiBold, lines = 1) }
     }
 }
 

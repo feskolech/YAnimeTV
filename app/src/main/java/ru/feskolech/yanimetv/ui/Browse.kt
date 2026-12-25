@@ -74,14 +74,15 @@ fun CatalogScreen(ui: Ui) {
     val grid = rememberLazyGridState(); val sc = rememberCoroutineScope()
     val top = Modifier.onFocusIn { if (it && (grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 0)) sc.launch { withFrameNanos { }; grid.animateScrollToItem(0) } }
     PosterGrid(p.items, ui, p::near, grid, header = {
-        full("head") { Row(top.padding(start = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { H1("Каталог", Modifier.padding(end = 14.dp)); KINDS.forEach { (k, n) -> Btn(n, { m.tab(k) }, sel = f.kind == k, small = true, key = "kind:$k") } } }
+        full("head") { val g = rememberGroup(); Row(top.group(g, KINDS.indexOfFirst { it.first == f.kind }.coerceAtLeast(0)).padding(start = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { H1("Каталог", Modifier.padding(end = 14.dp)); KINDS.forEachIndexed { i, (k, n) -> Btn(n, { m.tab(k) }, Modifier.groupItem(g, i), sel = f.kind == k, small = true, key = "kind:$k") } } }
         full("presets") {
-            val chips: List<Triple<String, Filter?, () -> Unit>> = u.filters.map { Triple(it.name, it.filter as Filter?) { m.set(it.filter) } } + PRESETS.map { x -> val pf = x.filter(gmap).let { if (it.kind == "all") it.copy(kind = f.kind) else it }; Triple(x.name, pf as Filter?) { m.set(if (f == pf) Filter(f.kind) else pf) } }
+            val lucky: () -> Unit = { ui.scope.launch { runCatching { ui.api.lucky(f) }.getOrNull()?.let { ui.open(it) } ?: ui.say("Ничего не нашлось") } }
+            val chips: List<Triple<String, Filter?, () -> Unit>> = listOf(Triple("filters", null) { ui.show("st:${f.status}") { FilterPanel(ui, m) } }, Triple("lucky", null, lucky)) + u.filters.map { Triple(it.name, it.filter as Filter?) { m.set(it.filter) } } + PRESETS.map { x -> val pf = x.filter(gmap).let { if (it.kind == "all") it.copy(kind = f.kind) else it }; Triple(x.name, pf as Filter?) { m.set(if (f == pf) Filter(f.kind) else pf) } }
             Strip(chips, 4.dp, 8.dp, end = 60.dp) { i, c, mod, foc ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (i == 0) { Btn("Настроить" + if (f.extras > 0) " · ${f.extras}" else "", { ui.show("st:${f.status}") { FilterPanel(ui, m) } }, icon = Ic.Gear, sel = f.extras > 0, small = true, key = "filters", onFocus = foc)
-                        Btn("Мне повезёт", { ui.scope.launch { runCatching { ui.api.lucky(f) }.getOrNull()?.let { ui.open(it) } ?: ui.say("Ничего не нашлось") } }, icon = Ic.Dice, small = true, key = "lucky") }
-                    Btn(c.first, c.third, mod, sel = f == c.second, small = true, icon = if (i < u.filters.size) Ic.HeartOn else null, key = "p:${c.first}", onFocus = foc)
+                when (i) {
+                    0 -> Btn("Настроить" + if (f.extras > 0) " · ${f.extras}" else "", c.third, mod, icon = Ic.Gear, sel = f.extras > 0, small = true, key = "filters", onFocus = foc)
+                    1 -> Btn("Мне повезёт", c.third, mod, icon = Ic.Dice, small = true, key = "lucky", onFocus = foc)
+                    else -> Btn(c.first, c.third, mod, sel = f == c.second, small = true, icon = if (i - 2 < u.filters.size) Ic.HeartOn else null, key = "p:${c.first}", onFocus = foc)
                 }
             }
         }

@@ -28,7 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 class SyncTest {
     private val web = MockWebServer(); private val dir: File = Files.createTempDirectory("sync").toFile(); private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val seen = CopyOnWriteArrayList<Triple<String, String, String>>()
-    @Volatile private var favs = "[]"; @Volatile private var history = "[]"; @Volatile private var broken = 0; @Volatile private var me = 7; @Volatile private var needCaptcha = false; @Volatile private var noDetails = false
+    @Volatile private var favs = "[]"; @Volatile private var history = "[]"; @Volatile private var broken = 0; @Volatile private var me = 7; @Volatile private var needCaptcha = false; @Volatile private var noDetails = false; @Volatile private var refuse: Pair<Int, String>? = null
     private lateinit var store: Store
 
     @Before fun start() {
@@ -39,6 +39,7 @@ class SyncTest {
                 fun err(c: Int) = MockResponse().setResponseCode(c).setBody("{}")
                 if (broken != 0 && path != "/profile/login") return err(broken)
                 return when {
+                    path == "/profile/login" && refuse != null -> MockResponse().setResponseCode(refuse!!.first).setBody(refuse!!.second)
                     path == "/profile/login" -> if (needCaptcha && "recaptcha_response" !in body) err(420) else if ("\"right\"" in body) ok("""{"success":true,"token":"tok"}""") else err(401)
                     path == "/profile" -> ok("""{"id":$me,"nickname":"Зритель","avatars":{"big":"//img/a.webp"}}""")
                     path.endsWith("/lists/4") -> ok(favs)
@@ -59,9 +60,20 @@ class SyncTest {
     private fun calls(p: String) = seen.filter { it.first == p }
 
     @Test fun loginAnswers() = runBlocking {
-        val s = sync(); assertEquals(LoginResult.Wrong, s.login("a@b", "bad")); assertNull(s.state.value.account)
+        val s = sync(); assertEquals(LoginResult.Refused("Неверная почта или пароль", true), s.login("a@b", "bad")); assertNull(s.state.value.account)
         needCaptcha = true; assertEquals(LoginResult.Captcha, s.login("a@b", "right")); assertEquals(LoginResult.Ok, s.login("a@b", "right", "cap")); assertEquals("Зритель", s.state.value.account?.name); assertEquals("https://img/a.webp", s.state.value.account?.avatar)
         s.flush(); assertFalse("пароль не должен попасть в файл", File(dir, "account.json").readText().contains("right"))
+    }
+    /** Тестер видел просто «не работает»: причину, которую назвал сервер, терять нельзя. */
+    @Test fun loginSaysWhy() = runBlocking {
+        val s = sync()
+        refuse = 403 to """{"error":"Пользователь с таким логином не найден","error_code":2,"error_name":"UserNotFoundException"}"""; assertEquals(LoginResult.Refused("Пользователь с таким логином не найден", true), s.login("a@b", "x"))
+        refuse = 403 to """{"error":"Error representing captcha error","error_code":5,"error_name":"CaptchaError"}"""; assertEquals(LoginResult.Captcha, s.login("a@b", "x"))
+        refuse = 400 to """{"error":"Пройдите капчу"}"""; assertEquals(LoginResult.Captcha, s.login("a@b", "x"))
+        refuse = 403 to """{"error":"Слишком часто","error_code":6}"""; assertEquals(LoginResult.Refused("Слишком часто", false), s.login("a@b", "x"))
+        refuse = 502 to "<html>Bad gateway</html>"; assertEquals(LoginResult.Offline("502"), s.login("a@b", "x"))
+        refuse = 200 to "<html>"; assertTrue(s.login("a@b", "x") is LoginResult.Offline)
+        refuse = null; broken = 500; assertEquals(LoginResult.Offline("профиль 500"), s.login("a@b", "right")); assertNull(s.state.value.account)
     }
     @Test fun firstLoginJoinsFavourites() = runBlocking {
         store.toggleFav(Anime(1, "Моё")); favs = """[{"anime_id":2,"title":"С сайта","date":5}]"""

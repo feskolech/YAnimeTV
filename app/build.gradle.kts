@@ -22,8 +22,8 @@ android {
         applicationId = "ru.feskolech.yanimetv"
         minSdk = 24
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.4.1"
         buildConfigField("String", "YANI_TOKEN", "\"$publicToken\"")
         buildConfigField("String", "API_BASE", "\"https://api.yani.tv\"")
         buildConfigField("String", "UPDATES", "\"https://api.github.com/repos/feskolech/YAnimeTV/releases/latest\"")
@@ -38,7 +38,9 @@ android {
     }
     buildTypes {
         // Проверка входа без настоящего аккаунта: -PapiBase=http://10.0.2.2:8098
-        debug { (findProperty("apiBase") as String?)?.let { buildConfigField("String", "API_BASE", "\"$it\"") }; (findProperty("updates") as String?)?.let { buildConfigField("String", "UPDATES", "\"$it\"") } }
+        debug { (findProperty("apiBase") as String?)?.let { buildConfigField("String", "API_BASE", "\"$it\"") }; (findProperty("updates") as String?)?.let { buildConfigField("String", "UPDATES", "\"$it\"") }
+            // -Pshrink: та же проверка, но с кодом, сжатым как в релизе
+            if (hasProperty("shrink")) { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
